@@ -1,0 +1,1 @@
+ALTER TABLE `families` ADD `pin_version` integer DEFAULT 1 NOT NULL;

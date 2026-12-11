@@ -1,0 +1,15 @@
+node_modules/
+.next/
+out/
+dist-scripts/
+data/
+*.db
+*.db-shm
+*.db-wal
+*.tar.gz
+tsconfig.tsbuildinfo
+.env
+.env.local
+.env.*.local
+!.env.example
+.DS_Store

@@ -1,0 +1,1 @@
+ALTER TABLE `ledger` ADD `kind` text DEFAULT 'other' NOT NULL;

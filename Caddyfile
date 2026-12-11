@@ -1,0 +1,36 @@
+# 本地/内网直接用 IP 访问
+:80 {
+  # 开启 zstd + gzip 压缩（实测 Meshopt .glb 可再减 36%~44% 流量）
+  encode zstd gzip
+
+  header {
+    X-Content-Type-Options nosniff
+    X-Frame-Options SAMEORIGIN
+    Referrer-Policy strict-origin-when-cross-origin
+  }
+
+  # 模型与贴图由 Caddy 直接静态托管并长缓存，绕开 Node.js 单线程转发
+  handle /models/* {
+    root * /srv
+    header Cache-Control "public, max-age=2592000, stale-while-revalidate=86400"
+    file_server
+  }
+
+  reverse_proxy web:3000
+}
+
+# 有域名和 HTTPS 时，把上面 :80 换成域名即可自动签发 HTTPS：
+# pet.example.com {
+#   encode zstd gzip
+#   header {
+#     X-Content-Type-Options nosniff
+#     X-Frame-Options SAMEORIGIN
+#     Referrer-Policy strict-origin-when-cross-origin
+#   }
+#   handle /models/* {
+#     root * /srv
+#     header Cache-Control "public, max-age=2592000, stale-while-revalidate=86400"
+#     file_server
+#   }
+#   reverse_proxy web:3000
+# }
