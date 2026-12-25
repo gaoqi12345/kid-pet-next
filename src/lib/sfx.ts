@@ -43,7 +43,16 @@ function ac(): AudioContext | null {
 
 export function unlockAudio() {
   const a = ac()
-  if (a && a.state === 'suspended') void a.resume()
+  if (a && a.state === 'suspended') safeResume(a)
+}
+
+function safeResume(a: AudioContext) {
+  try {
+    const p = a.resume() as Promise<void> | undefined
+    if (p && typeof p.catch === 'function') p.catch(() => {})
+  } catch {
+    // 旧版 webkitAudioContext 可能同步抛错，忽略
+  }
 }
 
 type Wave = OscillatorType
@@ -64,9 +73,10 @@ function chime(
 ) {
   if (isSoundMuted()) return
   const a = ac()
-  if (!a) return
-  if (a.state === 'suspended') void a.resume()
-  if (a.state !== 'running') return
+  if (!a || a.state === 'closed') return
+  // 首次点击时 AudioContext 可能仍是 suspended：resume() 是异步的，
+  // 这里不能提前 return，直接按 currentTime 调度振荡器，resume 完成后即会发声（避免第一下点击丢音）
+  if (a.state === 'suspended') safeResume(a)
 
   const t0 = a.currentTime + (opts.delay ?? 0)
   const osc = a.createOscillator()
@@ -146,6 +156,17 @@ export const sfx = {
     chime(659.25, 0.12, { gain: 0.065, delay: 0.08 })
     chime(783.99, 0.12, { gain: 0.07, delay: 0.16 })
     chime(1046.5, 0.28, { gain: 0.075, delay: 0.24 })
+  },
+  // 转圈圈：呼～的上滑风声 + 收尾小叮
+  spin: () => {
+    chime(392, 0.42, { gain: 0.05, slideTo: 1174.66, overtone: false })
+    chime(1318.5, 0.16, { gain: 0.05, delay: 0.4 })
+  },
+  // 击掌：清脆“啪”+ 欢呼上扬
+  highfive: () => {
+    chime(1567.98, 0.05, { gain: 0.07, type: 'triangle', overtone: false })
+    chime(783.99, 0.1, { gain: 0.06, delay: 0.06 })
+    chime(1174.66, 0.16, { gain: 0.06, delay: 0.14, slideTo: 1396.91 })
   },
   // 不可操作提示：轻柔木鱼“噗噗”两声，不刺耳
   nope: () => {

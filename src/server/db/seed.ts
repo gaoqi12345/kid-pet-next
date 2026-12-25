@@ -253,12 +253,13 @@ async function main() {
       db.insert(users)
         .values({
           id: cls.teacher.id,
-          email: cls.teacher.email,
+          email: cls.teacher.email.toLowerCase(),
           passwordHash: await hash(cls.teacher.password, 10),
           role: 'teacher',
           name: cls.teacher.name,
           classroomId: cls.id,
           familyId: null,
+          passwordVersion: 1,
           createdAt: now,
         })
         .onConflictDoNothing()
@@ -293,7 +294,7 @@ async function main() {
             id: k.familyId,
             classroomId: cls.id,
             name: k.familyName,
-            code: k.account,
+            code: k.account.toLowerCase(),
             pinHash: memberPwdHash,
             pinVersion: 1,
             createdAt: now,
@@ -420,7 +421,7 @@ async function main() {
             id: pm.id,
             classroomId: cls.id,
             name: pm.name,
-            code: pm.account,
+            code: pm.account.toLowerCase(),
             pinHash: memberPwdHash,
             pinVersion: 1,
             createdAt: now,

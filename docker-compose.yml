@@ -2,27 +2,46 @@ services:
   web:
     build: .
     restart: unless-stopped
+    mem_limit: 384m
     environment:
       DB_PATH: /app/data/app.db
       AUTH_SECRET: ${AUTH_SECRET:?set AUTH_SECRET in .env}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       SEED_DEMO: ${SEED_DEMO:-false}
       NODE_ENV: production
+      NODE_OPTIONS: --max-old-space-size=224
     volumes:
       - ./data:/app/data
+      - web_static:/srv/_next/static
+    healthcheck:
+      test:
+        [
+          'CMD-SHELL',
+          'NODE_OPTIONS="" node -e "fetch(\"http://127.0.0.1:3000/api/health\").then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"',
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
 
   caddy:
     image: caddy:2
     restart: unless-stopped
+    depends_on:
+      web:
+        condition: service_healthy
     ports:
       - '80:80'
       - '443:443'
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - ./public/models:/srv/models:ro
+      - ./public/voices:/srv/voices:ro
+      - web_static:/srv/_next/static:ro
       - caddy_data:/data
       - caddy_config:/config
 
 volumes:
   caddy_data:
   caddy_config:
+  web_static:

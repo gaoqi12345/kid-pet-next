@@ -9,14 +9,41 @@
     Referrer-Policy strict-origin-when-cross-origin
   }
 
-  # 模型与贴图由 Caddy 直接静态托管并长缓存，绕开 Node.js 单线程转发
+  # Next.js 带哈希构建产物由 Caddy 直接静态托管并永久缓存（未挂载共享卷时平滑回退到 Node）
+  @next_static {
+    path /_next/static/*
+    file {
+      root /srv
+    }
+  }
+  handle @next_static {
+    root * /srv
+    header Cache-Control "public, max-age=31536000, immutable"
+    file_server
+  }
+  handle /_next/static/* {
+    header Cache-Control "public, max-age=31536000, immutable"
+    reverse_proxy web:3000
+  }
+
+  # 3D 模型、贴图与萌娃语音包由 Caddy 直接静态托管（原生支持 iOS Safari Range 206），绕开 Node.js 单线程转发
   handle /models/* {
     root * /srv
     header Cache-Control "public, max-age=2592000, stale-while-revalidate=86400"
     file_server
   }
 
-  reverse_proxy web:3000
+  handle /voices/* {
+    root * /srv
+    header Cache-Control "public, max-age=2592000, stale-while-revalidate=86400"
+    file_server
+  }
+
+  reverse_proxy web:3000 {
+    health_uri /api/health
+    health_interval 30s
+    health_timeout 5s
+  }
 }
 
 # 有域名和 HTTPS 时，把上面 :80 换成域名即可自动签发 HTTPS：
@@ -27,10 +54,34 @@
 #     X-Frame-Options SAMEORIGIN
 #     Referrer-Policy strict-origin-when-cross-origin
 #   }
+#   @next_static {
+#     path /_next/static/*
+#     file {
+#       root /srv
+#     }
+#   }
+#   handle @next_static {
+#     root * /srv
+#     header Cache-Control "public, max-age=31536000, immutable"
+#     file_server
+#   }
+#   handle /_next/static/* {
+#     header Cache-Control "public, max-age=31536000, immutable"
+#     reverse_proxy web:3000
+#   }
 #   handle /models/* {
 #     root * /srv
 #     header Cache-Control "public, max-age=2592000, stale-while-revalidate=86400"
 #     file_server
 #   }
-#   reverse_proxy web:3000
+#   handle /voices/* {
+#     root * /srv
+#     header Cache-Control "public, max-age=2592000, stale-while-revalidate=86400"
+#     file_server
+#   }
+#   reverse_proxy web:3000 {
+#     health_uri /api/health
+#     health_interval 30s
+#     health_timeout 5s
+#   }
 # }

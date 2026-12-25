@@ -4,12 +4,19 @@ import path from 'node:path'
 import { before, beforeEach, describe, it } from 'node:test'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
+import { growthFromToy, NEW_PET_STATS, WASH_CLEAN_GAIN } from '@/data/growth'
 import { classroomHabitId } from '@/data/habits'
+import { itemById } from '@/data/items'
 import { VOICE_AUDIO_BY_TEXT } from '@/data/lines'
+import { PERSONALITIES, randomPersonality } from '@/data/personalities'
 import { BACKUP_MODELS, modelById, PET_MODELS } from '@/data/pets'
+import { isSameOriginRequest, rejectCrossSite } from '../csrf'
 import {
   checkRateLimit,
   clearRateLimit,
+  getClientIp,
+  MAX_BUCKETS,
+  rateLimitBucketCount,
   recordRateLimitFailure,
   resetAllRateLimits,
 } from '../rate-limit'
@@ -20,11 +27,12 @@ process.env.DB_PATH = ':memory:'
 const [
   { db },
   schema,
-  { computeTickedPet, getBootstrapData, getClassroomWall },
+  { computeTickedPet, dayKey, getBootstrapData, getClassroomWall },
   game,
   { getTeacherOverview },
-  { getChildReport },
+  { ARCHIVED_HABIT_ID, computeStreak, getChildReport },
   { changeOwnPassword, hashSecret, loginWithPassword },
+  healthRoute,
 ] = await Promise.all([
   import('../db'),
   import('../db/schema'),
@@ -33,18 +41,38 @@ const [
   import('../teacher'),
   import('../report'),
   import('../auth'),
+  import('@/app/api/health/route'),
 ])
 
-const { children, classrooms, families, habits, inventory, ledger, petArchives, pets, users } =
+const { checkins, children, classrooms, families, habits, inventory, ledger, petArchives, pets, users } =
   schema
-const { buy, checkIn, feed, play, restoreArchive, setModel, wash } = game
+const {
+  buy,
+  checkIn,
+  feed,
+  markSeen,
+  play,
+  restoreArchive,
+  setModel,
+  UNDO_CHECKIN_WINDOW_MS,
+  undoCheckin,
+  wash,
+} = game
 
 const CLS_ID = 'cls_test'
 const FAM_ID = 'fam_test'
 const CHILD_ID = 'child_test'
 
 function resetFixture(
-  opts: { stars?: number; growth?: number; hunger?: number; mood?: number; clean?: number; energy?: number } = {},
+  opts: {
+    stars?: number
+    growth?: number
+    hunger?: number
+    mood?: number
+    clean?: number
+    energy?: number
+    lastTickAt?: Date
+  } = {},
 ) {
   db.delete(users).run()
   db.delete(classrooms).run()
@@ -57,7 +85,7 @@ function resetFixture(
       voice: true,
       feedLimit: 2,
       washLimit: 1,
-      playLimit: 2,
+      playLimit: 3,
     })
     .run()
   db.insert(families)
@@ -65,7 +93,7 @@ function resetFixture(
       id: FAM_ID,
       classroomId: CLS_ID,
       name: '测试家',
-      code: 'FAMT01',
+      code: 'famt01',
       pinHash: 'hash',
       createdAt: now,
     })
@@ -92,7 +120,7 @@ function resetFixture(
       mood: opts.mood ?? 70,
       clean: opts.clean ?? 80,
       energy: opts.energy ?? 50,
-      lastTickAt: now,
+      lastTickAt: opts.lastTickAt ?? now,
     })
     .run()
   db.insert(habits)
@@ -123,6 +151,13 @@ describe('core gameplay rules', () => {
     resetFixture()
   })
 
+  it('passes /api/health SQLite probe on migrated in-memory database', async () => {
+    const res = await healthRoute.GET()
+    assert.equal(res.status, 200)
+    const body = (await res.json()) as { ok: boolean; db: string }
+    assert.deepEqual(body, { ok: true, db: 'ok' })
+  })
+
   it('recovers energy passively over time and during feeding (no permanent tired deadlock)', () => {
     resetFixture({ energy: 5 })
     const pet = db.select().from(pets).where(eq(pets.childId, CHILD_ID)).get()!
@@ -137,7 +172,18 @@ describe('core gameplay rules', () => {
     assert.ok(afterFeed.energy > 5, `expected feed to restore energy, got ${afterFeed.energy}`)
   })
 
+  it('restores +55 cleanliness on wash so active pets never deadlock in a dirty state', () => {
+    assert.equal(WASH_CLEAN_GAIN, 55)
+    resetFixture({ clean: 25, mood: 60, hunger: 60, energy: 70 })
+    const res = wash(CHILD_ID)
+    assert.equal(res.ok, true)
+    const afterWash = db.select().from(pets).where(eq(pets.childId, CHILD_ID)).get()!
+    assert.equal(afterWash.clean, 80)
+  })
+
   it('enforces daily limits for feed/wash/play and consumes inventory atomically', () => {
+    db.update(classrooms).set({ playLimit: 2 }).where(eq(classrooms.id, CLS_ID)).run()
+
     assert.equal(feed(CHILD_ID, 'cookie').ok, true)
     assert.equal(feed(CHILD_ID, 'cookie').ok, true)
     const third = feed(CHILD_ID, 'cookie')
@@ -160,18 +206,78 @@ describe('core gameplay rules', () => {
     assert.equal(play(CHILD_ID, 'yarn').reason, 'no-toy')
   })
 
-  it('enforces check-in maxPerDay and records checkin ledger kind', () => {
+  it('differentiates single-use toy growth/mood tiers without Pareto-dominated items', () => {
+    const apple = itemById('apple')!
+    const wand = itemById('wand')!
+    const frisbee = itemById('frisbee')!
+    const ball = itemById('ball')!
+    const yarn = itemById('yarn')!
+    const bubble = itemById('bubble')!
+
+    assert.equal(apple.effect?.mood, 6)
+    assert.equal(growthFromToy(wand), 3)
+    assert.equal(growthFromToy(frisbee), 4)
+    assert.equal(growthFromToy(ball), 4)
+    assert.ok((ball.effect?.mood ?? 0) > (frisbee.effect?.mood ?? 0))
+    assert.equal(growthFromToy(yarn), 5)
+    assert.equal(growthFromToy(bubble), 7)
+
+    db.insert(inventory)
+      .values([
+        { childId: CHILD_ID, itemId: 'wand', qty: 1 },
+        { childId: CHILD_ID, itemId: 'bubble', qty: 1 },
+      ])
+      .run()
+    resetFixture({ hunger: 60, mood: 60, clean: 60, energy: 80 })
+    db.insert(inventory)
+      .values([
+        { childId: CHILD_ID, itemId: 'wand', qty: 1 },
+        { childId: CHILD_ID, itemId: 'bubble', qty: 1 },
+      ])
+      .run()
+
+    const r1 = play(CHILD_ID, 'wand')
+    assert.equal(r1.ok, true)
+    assert.equal(r1.gain, 3)
+    assert.equal(r1.bonusGrowth, 0)
+
+    const r2 = play(CHILD_ID, 'bubble')
+    assert.equal(r2.ok, true)
+    assert.equal(r2.gain, 7)
+  })
+
+  it('enforces check-in maxPerDay, records checkin ledger kind, and supports 60s undoCheckin', () => {
+    assert.equal(undoCheckin(CHILD_ID, 'h_brush').reason, 'no-checkin')
+
     assert.equal(checkIn(CHILD_ID, 'h_brush').ok, true)
     assert.equal(checkIn(CHILD_ID, 'h_brush').ok, true)
     const over = checkIn(CHILD_ID, 'h_brush')
     assert.equal(over.ok, false)
     assert.equal(over.reason, 'habit-full')
 
-    const child = db.select().from(children).where(eq(children.id, CHILD_ID)).get()!
+    let child = db.select().from(children).where(eq(children.id, CHILD_ID)).get()!
     assert.equal(child.stars, 56)
 
+    // 超过 60s 窗口后不可撤回
+    const expired = undoCheckin(CHILD_ID, 'h_brush', Date.now() + UNDO_CHECKIN_WINDOW_MS + 2_000)
+    assert.equal(expired.ok, false)
+    assert.equal(expired.reason, 'no-checkin')
+
+    // 窗口期内正常撤回最近一笔打卡，退回名额并扣回星星
+    const undone = undoCheckin(CHILD_ID, 'h_brush')
+    assert.equal(undone.ok, true)
+    assert.equal(undone.stars, 53)
+    child = db.select().from(children).where(eq(children.id, CHILD_ID)).get()!
+    assert.equal(child.stars, 53)
+
+    // 若星星已花光（余额不足 3 星），拒绝撤回且保留打卡记录
+    db.update(children).set({ stars: 1 }).where(eq(children.id, CHILD_ID)).run()
+    const spent = undoCheckin(CHILD_ID, 'h_brush')
+    assert.equal(spent.ok, false)
+    assert.equal(spent.reason, 'spent')
+
     const entries = db.select().from(ledger).where(eq(ledger.childId, CHILD_ID)).all()
-    assert.equal(entries.length, 2)
+    assert.equal(entries.length, 3) // 2 笔打卡 + 1 笔撤回
     assert.ok(entries.every((e) => e.kind === 'checkin'))
   })
 
@@ -196,12 +302,23 @@ describe('core gameplay rules', () => {
     assert.equal(child.stars, 5)
   })
 
-  it('only allows switching pets at adult stage and archives the previous pet', () => {
+  it('switches pets at adult stage, resets new baby stats, randomizes personality, and caps markSeen', () => {
+    assert.equal(randomPersonality(() => 0.0), 'lively')
+    assert.equal(randomPersonality(() => 0.4), 'gentle')
+    assert.equal(randomPersonality(() => 0.95), 'greedy')
+
+    // markSeen 不能越界屏蔽后续进化弹窗
+    const capped = markSeen(CHILD_ID, 4)
+    assert.equal(capped.ok, true)
+    assert.equal(capped.stage, 0)
+    assert.equal(db.select().from(pets).where(eq(pets.childId, CHILD_ID)).get()!.seenStage, 0)
+
     const young = setModel(CHILD_ID, 'cure')
     assert.equal(young.ok, false)
     assert.equal(young.reason, 'too-young')
 
-    resetFixture({ growth: 300 })
+    // 旧宠毕业时又脏又饿又困，换新幼宠后必须重置为健康初始四维状态
+    resetFixture({ growth: 300, hunger: 12, mood: 20, clean: 15, energy: 8 })
     const switched = setModel(CHILD_ID, 'cure')
     assert.equal(switched.ok, true)
 
@@ -210,6 +327,12 @@ describe('core gameplay rules', () => {
     const archives = db.select().from(petArchives).where(eq(petArchives.childId, CHILD_ID)).all()
     assert.equal(child.modelId, 'cure')
     assert.equal(pet.growth, 0)
+    assert.equal(pet.seenStage, 0)
+    assert.ok(PERSONALITIES.includes(pet.personality))
+    assert.equal(pet.hunger, NEW_PET_STATS.hunger)
+    assert.equal(pet.mood, NEW_PET_STATS.mood)
+    assert.equal(pet.clean, NEW_PET_STATS.clean)
+    assert.equal(pet.energy, NEW_PET_STATS.energy)
     assert.equal(archives.length, 1)
     assert.equal(archives[0].modelId, 'xueling')
     assert.equal(archives[0].growth, 300)
@@ -219,15 +342,27 @@ describe('core gameplay rules', () => {
     assert.equal(lampRes.ok, true)
   })
 
-  it('restores an archived pet preserving its growth and personality', () => {
+  it('restores an archived pet preserving its growth/personality while settling offline decay (no free stat reset)', () => {
     resetFixture({ growth: 300 })
     assert.equal(setModel(CHILD_ID, 'cure').ok, true)
-    // 当前宠物未满级时不能恢复老朋友
     const archive = db.select().from(petArchives).where(eq(petArchives.childId, CHILD_ID)).get()!
     assert.equal(restoreArchive(CHILD_ID, archive.id).reason, 'too-young')
 
-    // 将当前宠物养到满级后，可把老朋友请回并保留原成长值 300
-    db.update(pets).set({ growth: 320, personality: 'greedy' }).where(eq(pets.childId, CHILD_ID)).run()
+    // 模拟当前成年宠已离线 10 小时未照顾，切换老朋友必须先结算衰减，不能白嫖满状态
+    const tenHoursAgo = new Date(Date.now() - 10 * 3_600_000)
+    db.update(pets)
+      .set({
+        growth: 320,
+        personality: 'greedy',
+        hunger: 90,
+        mood: 90,
+        clean: 90,
+        energy: 40,
+        lastTickAt: tenHoursAgo,
+      })
+      .where(eq(pets.childId, CHILD_ID))
+      .run()
+
     const restored = restoreArchive(CHILD_ID, archive.id)
     assert.equal(restored.ok, true)
     assert.equal(restored.growth, 300)
@@ -238,49 +373,95 @@ describe('core gameplay rules', () => {
     assert.equal(child.modelId, 'xueling')
     assert.equal(pet.growth, 300)
     assert.equal(pet.personality, 'lively')
+    assert.ok(pet.hunger < 70, `expected offline hunger decay to persist, got ${pet.hunger}`)
+    assert.ok(pet.clean < 82, `expected offline clean decay to persist, got ${pet.clean}`)
     assert.equal(nextArchives.length, 1)
     assert.equal(nextArchives[0].modelId, 'cure')
     assert.equal(nextArchives[0].growth, 320)
   })
 
   it('links 4 stats to care growth bonus, hunger play guard, and clean cost', () => {
-    // 太饿时不能玩耍
     resetFixture({ hunger: 10, energy: 80 })
     assert.equal(play(CHILD_ID, 'ball').reason, 'hungry')
 
-    // 状态好（mood>=80, clean>=50, hunger>=40）触发 +1 额外成长，玩耍会略微扣清洁度
+    // 状态好（mood>=80, clean>=50, hunger>=40）触发 +1 额外成长；ball 基础成长 4 + 1 = 5
     resetFixture({ hunger: 70, mood: 85, clean: 80, energy: 80 })
     const res = play(CHILD_ID, 'ball')
     assert.equal(res.ok, true)
+    assert.equal(res.gain, 4)
     assert.equal(res.bonusGrowth, 1)
-    assert.equal(res.growth, 4) // 3 + 1
+    assert.equal(res.growth, 5)
     const afterPlay = db.select().from(pets).where(eq(pets.childId, CHILD_ID)).get()!
     assert.equal(afterPlay.clean, 75)
   })
 
-  it('falls back to a gltf model on unknown id, hides backup models (including robot) from selection, and namespaces multi-class habits', () => {
+  it('keeps all selectable PET_MODELS valid glTFs on disk, moves heihua/live2d to BACKUP_MODELS, and fixes xuntian/shengyu textures', () => {
     const fallback = modelById('unknown_id')
     assert.equal(fallback.kind, 'gltf')
+    assert.equal(PET_MODELS.every((m) => m.kind === 'gltf'), true)
     assert.equal(PET_MODELS.some((m) => m.id === 'robot'), false)
+    assert.equal(PET_MODELS.some((m) => m.id === 'heihua'), false)
     assert.equal(BACKUP_MODELS.some((m) => m.id === 'robot'), true)
+    assert.equal(BACKUP_MODELS.some((m) => m.id === 'heihua'), true)
     assert.equal(modelById('robot').path, '/models/backup/robot.glb')
+    assert.equal(modelById('heihua').path, '/models/gltf/heihua.glb')
+    assert.equal(modelById('tororo').kind, 'live2d')
 
-    // 即使已满级，也不能切换到备份模型 robot
+    const xuntian = modelById('xuntian')
+    assert.equal(
+      xuntian.textures?.MI_Ill_HuanXing3_001_By2,
+      '/models/gltf/hq/T_Ill_HuanXing3_001_By1_D.webp',
+    )
+    assert.equal('MI_Ill_HuanXing3_001_Fx' in (xuntian.textures ?? {}), false)
+    const shengyu = modelById('shengyu')
+    assert.equal('MI_Win_LiAo3_001_Fx' in (shengyu.textures ?? {}), false)
+
+    // 即使已满级，也不能切换到备份模型 robot 或 3 阶黑化体 heihua
     resetFixture({ growth: 300 })
-    const rejectBackup = setModel(CHILD_ID, 'robot')
-    assert.equal(rejectBackup.ok, false)
-    assert.equal(rejectBackup.reason, 'bad-model')
+    assert.equal(setModel(CHILD_ID, 'robot').reason, 'bad-model')
+    assert.equal(setModel(CHILD_ID, 'heihua').reason, 'bad-model')
 
-    for (const m of BACKUP_MODELS) {
+    for (const m of [...PET_MODELS, ...BACKUP_MODELS.filter((b) => b.kind === 'gltf')]) {
       const diskPath = path.join(process.cwd(), 'public', m.path.replace(/^\//, ''))
-      assert.equal(fs.existsSync(diskPath), true, `missing backup model file: ${diskPath}`)
+      assert.equal(fs.existsSync(diskPath), true, `missing gltf model file: ${diskPath}`)
+      for (const texUrl of Object.values(m.textures ?? {})) {
+        const texDisk = path.join(process.cwd(), 'public', texUrl.replace(/^\//, ''))
+        assert.equal(fs.existsSync(texDisk), true, `missing texture file: ${texDisk}`)
+      }
     }
 
     assert.notEqual(classroomHabitId('cls_a', 'brush'), classroomHabitId('cls_b', 'brush'))
   })
 
-  it('keeps teacher overview and child report 7-day star totals consistent including awards', () => {
+  it('tracks idempotent award undo via ledger.refId, filters deleted habits, and computes report streak & recentLedger', () => {
+    // 连续 3 天打卡（前天、昨天、今天）
+    const now = Date.now()
+    for (const daysAgo of [2, 1]) {
+      const past = new Date(now - daysAgo * 86_400_000)
+      db.insert(checkins)
+        .values({
+          id: `chk_past_${daysAgo}`,
+          childId: CHILD_ID,
+          habitId: 'h_deleted_old',
+          stars: 2,
+          day: dayKey(past),
+          at: past,
+        })
+        .run()
+    }
+    // 今天还打过一个随后被老师删除的习惯，验证 checkedHabits 不会出现 2/1 > 100%
+    db.insert(checkins)
+      .values({
+        id: 'chk_today_deleted',
+        childId: CHILD_ID,
+        habitId: 'h_deleted_old',
+        stars: 2,
+        day: dayKey(new Date(now)),
+        at: new Date(now),
+      })
+      .run()
     assert.equal(checkIn(CHILD_ID, 'h_brush').ok, true)
+
     db.insert(ledger)
       .values({
         id: 'led_award_1',
@@ -288,22 +469,63 @@ describe('core gameplay rules', () => {
         delta: 5,
         kind: 'award',
         reason: '老师奖励 · 帮忙收玩具',
-        at: new Date(),
+        at: new Date(now),
       })
       .run()
 
+    // 插入一笔指向 led_award_1 的撤回流水，且唯一索引阻止重复撤回同一笔流水
+    db.insert(ledger)
+      .values({
+        id: 'led_undo_1',
+        childId: CHILD_ID,
+        delta: -5,
+        kind: 'award',
+        reason: '老师扣回 · 撤销误发',
+        refId: 'led_award_1',
+        at: new Date(now + 10),
+      })
+      .run()
+    assert.throws(() => {
+      db.insert(ledger)
+        .values({
+          id: 'led_undo_dup',
+          childId: CHILD_ID,
+          delta: -5,
+          kind: 'award',
+          reason: '老师扣回 · 撤销误发',
+          refId: 'led_award_1',
+          at: new Date(now + 20),
+        })
+        .run()
+    }, /UNIQUE constraint failed/)
+
     const overview = getTeacherOverview(CLS_ID)
+    assert.equal(overview.habits.length, 1)
+    assert.deepEqual(overview.children[0].checkedHabits, ['h_brush'])
+    const origLog = overview.recentAwards.find((r) => r.id === 'led_award_1')!
+    const undoLog = overview.recentAwards.find((r) => r.id === 'led_undo_1')!
+    assert.equal(origLog.undone, true)
+    assert.equal(origLog.isUndo, false)
+    assert.equal(undoLog.isUndo, true)
+
     const report = getChildReport(
       { sub: 'usr_t', role: 'teacher', name: '张老师', classroomId: CLS_ID },
       CHILD_ID,
-    )
+    )!
     assert.ok(report)
-    assert.equal(overview.children[0].weekStars, 8)
-    assert.equal(report.totalStars, 8)
-    assert.equal(report.awardStars, 5)
-    assert.equal(overview.recentAwards.length, 1)
-    assert.equal(overview.families[0].childName, '小测')
-    assert.equal(overview.classroom.name, '测试班')
+    assert.equal(report.streakDays, 3)
+    assert.equal(report.totalCheckins, 4)
+    const archivedBucket = report.habits.find((h) => h.id === ARCHIVED_HABIT_ID)
+    assert.equal(archivedBucket?.count, 3)
+    assert.ok(report.recentLedger.length >= 3)
+    assert.ok(report.days.every((d) => d.stars >= 0))
+
+    // 今天尚未打卡时，昨天连续 2 天仍算 2 天连胜不中断
+    const yesterdayOnly = new Set([
+      dayKey(new Date(now - 86_400_000)),
+      dayKey(new Date(now - 2 * 86_400_000)),
+    ])
+    assert.equal(computeStreak(yesterdayOnly, now), 2)
   })
 
   it('authenticates teachers and class members with unified account + password and resolves classroom', async () => {
@@ -333,11 +555,13 @@ describe('core gameplay rules', () => {
     assert.ok(teacherSession)
     assert.equal(teacherSession.role, 'teacher')
     assert.equal(teacherSession.classroomId, CLS_ID)
+    assert.equal(teacherSession.passwordVersion, 1)
 
     assert.equal(await loginWithPassword('xiaoming', 'wrong'), null)
+    assert.equal(await loginWithPassword('nonexistent_user', 'wrong'), null)
   })
 
-  it('supports self-service password changes for members (bumping pinVersion) and teachers', async () => {
+  it('bumps pinVersion for members and passwordVersion for teachers on password change', async () => {
     const memberHash = await hashSecret('init1234')
     const teacherHash = await hashSecret('teach1234')
     db.update(families)
@@ -353,6 +577,7 @@ describe('core gameplay rules', () => {
         name: '周老师',
         classroomId: CLS_ID,
         familyId: null,
+        passwordVersion: 1,
         createdAt: new Date(),
       })
       .run()
@@ -378,15 +603,36 @@ describe('core gameplay rules', () => {
     assert.equal(relogin.pinVersion, 2)
 
     const teacherSession = (await loginWithPassword('t@pwd.local', 'teach1234'))!
+    assert.equal(teacherSession.passwordVersion, 1)
     const tChanged = await changeOwnPassword(teacherSession, 'teach1234', 'newTeach99')
     assert.equal(tChanged.ok, true)
+    if (tChanged.ok) assert.equal(tChanged.session.passwordVersion, 2)
+
+    const updatedTeacherRow = db.select().from(users).where(eq(users.id, 'usr_pwd_t')).get()!
+    assert.equal(updatedTeacherRow.passwordVersion, 2)
     assert.equal(await loginWithPassword('t@pwd.local', 'teach1234'), null)
-    assert.ok(await loginWithPassword('t@pwd.local', 'newTeach99'))
+    const tRelogin = await loginWithPassword('t@pwd.local', 'newTeach99')
+    assert.ok(tRelogin)
+    assert.equal(tRelogin.passwordVersion, 2)
   })
 
-  it('returns classroom pet wall scoped strictly to the current classroom with room decor and ranks', () => {
+  it('ranks classroom pet wall by totalGrowth (current + graduated archives) instead of unspent star hoarding', () => {
     const now = new Date()
-    // 同班第二位同学
+    // 小测：虽然花掉了星星（只剩 12 颗），但已养大毕业过 1 只 300 成长宠 + 当前 40 = totalGrowth 340
+    db.update(children).set({ stars: 12 }).where(eq(children.id, CHILD_ID)).run()
+    db.update(pets).set({ growth: 40 }).where(eq(pets.childId, CHILD_ID)).run()
+    db.insert(petArchives)
+      .values({
+        id: 'arc_child_1',
+        childId: CHILD_ID,
+        modelId: 'hudie',
+        growth: 300,
+        personality: 'gentle',
+        archivedAt: now,
+      })
+      .run()
+
+    // 同班第二位同学果果：囤了 200 颗星不花，但成长值只有 120
     db.insert(families)
       .values({
         id: 'fam_peer2',
@@ -405,7 +651,7 @@ describe('core gameplay rules', () => {
         name: '果果',
         avatar: '🐰',
         modelId: 'cure',
-        stars: 88,
+        stars: 200,
         createdAt: now,
       })
       .run()
@@ -454,8 +700,8 @@ describe('core gameplay rules', () => {
       .values({
         childId: 'child_other',
         personality: 'lively',
-        growth: 200,
-        seenStage: 1,
+        growth: 999,
+        seenStage: 2,
         hunger: 80,
         mood: 80,
         clean: 80,
@@ -476,15 +722,19 @@ describe('core gameplay rules', () => {
 
     assert.equal(wall.classroom.name, '测试班')
     assert.equal(wall.peers.length, 2)
-    assert.equal(wall.peers[0].name, '果果')
+    // 积极花星养宠的小测（totalGrowth=340）排第 1，囤星不花的果果（totalGrowth=120）排第 2
+    assert.equal(wall.peers[0].name, '小测')
     assert.equal(wall.peers[0].rank, 1)
-    assert.equal(wall.peers[0].isMe, false)
-    assert.deepEqual(wall.peers[0].placed, ['rug'])
+    assert.equal(wall.peers[0].isMe, true)
+    assert.equal(wall.peers[0].totalGrowth, 340)
+    assert.equal(wall.peers[0].graduatedCount, 1)
+    assert.equal(wall.peers[0].todayCheckins, 1)
 
-    assert.equal(wall.peers[1].name, '小测')
+    assert.equal(wall.peers[1].name, '果果')
     assert.equal(wall.peers[1].rank, 2)
-    assert.equal(wall.peers[1].isMe, true)
-    assert.equal(wall.peers[1].todayCheckins, 1)
+    assert.equal(wall.peers[1].isMe, false)
+    assert.equal(wall.peers[1].totalGrowth, 120)
+    assert.deepEqual(wall.peers[1].placed, ['rug'])
   })
 
   it('ships a non-empty mp3 voice file in public/voices for every configured pet line', () => {
@@ -499,13 +749,13 @@ describe('core gameplay rules', () => {
   })
 })
 
-describe('login rate limiter', () => {
+describe('login rate limiter & CSRF origin guard', () => {
   beforeEach(() => {
     resetAllRateLimits()
   })
 
   it('blocks after max failures and resets on clear', () => {
-    const key = '127.0.0.1|parent:SUN123:FAM001'
+    const key = '127.0.0.1|acct:duoduo'
     const now = 1_000_000
     for (let i = 0; i < 3; i++) {
       assert.equal(checkRateLimit(key, 3, now).allowed, true)
@@ -517,5 +767,57 @@ describe('login rate limiter', () => {
 
     clearRateLimit(key)
     assert.equal(checkRateLimit(key, 3, now + 1000).allowed, true)
+  })
+
+  it('caps in-memory buckets at MAX_BUCKETS via LRU eviction and resists spoofed leftmost X-Forwarded-For', () => {
+    const now = 2_000_000
+    for (let i = 0; i < MAX_BUCKETS + 250; i++) {
+      recordRateLimitFailure(`ip_${i}|acct:u_${i}`, 600_000, now)
+    }
+    assert.equal(rateLimitBucketCount(), MAX_BUCKETS)
+
+    // 客户端伪造 X-Forwarded-For: 1.2.3.4，反代追加真实地址 203.0.113.88
+    const spoofedReq = new Request('http://192.168.1.10/api/auth/login', {
+      method: 'POST',
+      headers: { 'x-forwarded-for': '1.2.3.4, 203.0.113.88' },
+    })
+    assert.equal(getClientIp(spoofedReq), '203.0.113.88')
+
+    const realIpReq = new Request('http://192.168.1.10/api/auth/login', {
+      method: 'POST',
+      headers: {
+        'x-real-ip': '198.51.100.7',
+        'x-forwarded-for': '1.2.3.4, 203.0.113.88',
+      },
+    })
+    assert.equal(getClientIp(realIpReq), '198.51.100.7')
+  })
+
+  it('rejects cross-origin POST requests (including different port on same LAN IP) while allowing same-origin', () => {
+    const sameOrigin = new Request('http://192.168.1.10/api/teacher/stars', {
+      method: 'POST',
+      headers: { origin: 'http://192.168.1.10', host: '192.168.1.10' },
+    })
+    assert.equal(isSameOriginRequest(sameOrigin), true)
+    assert.equal(rejectCrossSite(sameOrigin), null)
+
+    const crossPort = new Request('http://192.168.1.10/api/teacher/stars', {
+      method: 'POST',
+      headers: { origin: 'http://192.168.1.10:8080', host: '192.168.1.10' },
+    })
+    assert.equal(isSameOriginRequest(crossPort), false)
+    assert.equal(rejectCrossSite(crossPort)?.status, 403)
+
+    const nullOrigin = new Request('http://192.168.1.10/api/auth/logout', {
+      method: 'POST',
+      headers: { origin: 'null', host: '192.168.1.10' },
+    })
+    assert.equal(rejectCrossSite(nullOrigin)?.status, 403)
+
+    const crossSiteFetch = new Request('http://192.168.1.10/api/auth/logout', {
+      method: 'POST',
+      headers: { 'sec-fetch-site': 'cross-site', host: '192.168.1.10' },
+    })
+    assert.equal(rejectCrossSite(crossSiteFetch)?.status, 403)
   })
 })

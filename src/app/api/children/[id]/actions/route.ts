@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { readSession } from '@/server/auth'
 import { canAccessChildId, getChildBundle } from '@/server/child'
+import { rejectCrossSite } from '@/server/csrf'
 import {
   buy,
   checkIn,
@@ -11,6 +12,7 @@ import {
   restoreArchive,
   setModel,
   toggleDecor,
+  undoCheckin,
   wash,
 } from '@/server/game'
 
@@ -19,6 +21,7 @@ export const runtime = 'nodejs'
 const schema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('feed'), itemId: z.string().min(1) }),
   z.object({ type: z.literal('checkin'), habitId: z.string().min(1) }),
+  z.object({ type: z.literal('undoCheckin'), habitId: z.string().min(1) }),
   z.object({ type: z.literal('wash') }),
   z.object({ type: z.literal('play'), itemId: z.string().min(1) }),
   z.object({ type: z.literal('buy'), itemId: z.string().min(1) }),
@@ -29,6 +32,8 @@ const schema = z.discriminatedUnion('type', [
 ])
 
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false }, { status: 401 })
   const { id } = await params
@@ -48,6 +53,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       break
     case 'checkin':
       result = checkIn(id, body.habitId)
+      break
+    case 'undoCheckin':
+      result = undoCheckin(id, body.habitId)
       break
     case 'wash':
       result = wash(id)

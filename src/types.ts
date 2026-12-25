@@ -69,5 +69,7 @@ export interface ShopItem {
   /** 解锁所需成长阶段 */
   minStage?: number
   effect?: Partial<Pick<Pet, 'hunger' | 'mood' | 'clean' | 'energy'>>
+  /** 玩具：玩一次增加的成长值（不填按 GROWTH_PLAY） */
+  growth?: number
   desc?: string
 }

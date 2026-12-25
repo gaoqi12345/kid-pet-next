@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { eq, sql } from 'drizzle-orm'
 import { hashSecret, readSession } from '@/server/auth'
+import { rejectCrossSite } from '@/server/csrf'
 import { db } from '@/server/db'
 import { families } from '@/server/db/schema'
 
@@ -13,6 +14,8 @@ const schema = z.object({
 })
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false }, { status: 401 })
   if (session.role !== 'teacher') return NextResponse.json({ ok: false }, { status: 403 })

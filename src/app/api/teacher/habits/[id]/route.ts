@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { and, count, eq } from 'drizzle-orm'
 import { readSession } from '@/server/auth'
+import { rejectCrossSite } from '@/server/csrf'
 import { db } from '@/server/db'
 import { habits } from '@/server/db/schema'
 
@@ -9,12 +10,14 @@ export const runtime = 'nodejs'
 
 const schema = z.object({
   label: z.string().trim().min(1).max(12),
-  icon: z.string().trim().min(1).max(4),
+  icon: z.string().trim().min(1).max(16),
   stars: z.number().int().min(1).max(10),
   maxPerDay: z.number().int().min(1).max(10),
 })
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false }, { status: 401 })
   if (session.role !== 'teacher') return NextResponse.json({ ok: false }, { status: 403 })
@@ -41,7 +44,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   return NextResponse.json({ ok: true })
 }
 
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false }, { status: 401 })
   if (session.role !== 'teacher') return NextResponse.json({ ok: false }, { status: 403 })

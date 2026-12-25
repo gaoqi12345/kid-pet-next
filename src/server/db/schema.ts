@@ -18,6 +18,8 @@ export const users = sqliteTable('users', {
   name: text('name').notNull(),
   classroomId: text('classroom_id').references(() => classrooms.id, { onDelete: 'set null' }),
   familyId: text('family_id'),
+  /** 老师改密后递增，使其它设备上的旧 Cookie 失效 */
+  passwordVersion: integer('password_version').notNull().default(1),
   createdAt: integer('created_at', { mode: 'timestamp_ms' }).notNull(),
 })
 
@@ -117,7 +119,8 @@ export const checkins = sqliteTable(
     day: text('day').notNull(),
     at: integer('at', { mode: 'timestamp_ms' }).notNull(),
   },
-  (t) => ({ childDay: index('checkins_child_day_idx').on(t.childId, t.day) }),
+  // (child_id, day, habit_id)：打卡上限校验与当天列表都走覆盖索引
+  (t) => ({ childDayHabit: index('checkins_child_day_habit_idx').on(t.childId, t.day, t.habitId) }),
 )
 
 export const ledger = sqliteTable(
@@ -132,9 +135,15 @@ export const ledger = sqliteTable(
       .notNull()
       .default('other'),
     reason: text('reason').notNull(),
+    /** 撤回流水指向的原流水 id（唯一，保证同一笔发星只能撤回一次） */
+    refId: text('ref_id'),
     at: integer('at', { mode: 'timestamp_ms' }).notNull(),
   },
-  (t) => ({ childAt: index('ledger_child_at_idx').on(t.childId, t.at) }),
+  (t) => ({
+    childAt: index('ledger_child_at_idx').on(t.childId, t.at),
+    childKindAt: index('ledger_child_kind_at_idx').on(t.childId, t.kind, t.at),
+    refUnique: uniqueIndex('ledger_ref_unique').on(t.refId),
+  }),
 )
 
 export const inventory = sqliteTable(

@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, like, or } from 'drizzle-orm'
+import { and, desc, eq, gte, inArray } from 'drizzle-orm'
 import { db } from './db'
 import { checkins, children, classrooms, families, habits, ledger, pets } from './db/schema'
 import { dayKey } from './child'
@@ -38,6 +38,10 @@ export interface TeacherAwardLog {
   delta: number
   reason: string
   at: number
+  /** 这一笔发星已经被撤回过（前端显示「已撤回」并禁用按钮） */
+  undone: boolean
+  /** 这一笔本身就是撤回流水 */
+  isUndo: boolean
 }
 
 export interface TeacherOverview {
@@ -95,6 +99,7 @@ export function getTeacherOverview(classroomId: string): TeacherOverview {
         .all()
     : []
 
+  // 老数据中「老师奖励%」的 other 流水已在 0007 迁移里归一为 kind = 'award'，这里只走 (child_id, kind, at) 索引
   const awardRows = ids.length
     ? db
         .select()
@@ -102,8 +107,8 @@ export function getTeacherOverview(classroomId: string): TeacherOverview {
         .where(
           and(
             inArray(ledger.childId, ids),
+            eq(ledger.kind, 'award'),
             gte(ledger.at, new Date(Date.now() - 8 * 86_400_000)),
-            or(eq(ledger.kind, 'award'), like(ledger.reason, '老师奖励%')),
           ),
         )
         .all()
@@ -114,16 +119,25 @@ export function getTeacherOverview(classroomId: string): TeacherOverview {
     ? db
         .select()
         .from(ledger)
-        .where(
-          and(
-            inArray(ledger.childId, ids),
-            or(eq(ledger.kind, 'award'), like(ledger.reason, '老师奖励%')),
-          ),
-        )
+        .where(and(inArray(ledger.childId, ids), eq(ledger.kind, 'award')))
         .orderBy(desc(ledger.at))
         .limit(12)
         .all()
     : []
+
+  const recentIds = recentAwardRows.map((r) => r.id)
+  const undoneIds = new Set(
+    recentIds.length
+      ? db
+          .select({ refId: ledger.refId })
+          .from(ledger)
+          .where(inArray(ledger.refId, recentIds))
+          .all()
+          .map((r) => r.refId)
+          .filter((id): id is string => !!id)
+      : [],
+  )
+  const validHabitIds = new Set(habitRows.map((h) => h.id))
 
   const petByChild = new Map(petRows.map((p) => [p.childId, p]))
   const familyById = new Map(familyRows.map((f) => [f.id, f]))
@@ -141,9 +155,12 @@ export function getTeacherOverview(classroomId: string): TeacherOverview {
     if (row.day === today) {
       todayStars.set(row.childId, (todayStars.get(row.childId) ?? 0) + row.stars)
       todayCheckins.set(row.childId, (todayCheckins.get(row.childId) ?? 0) + 1)
-      const set = todayHabits.get(row.childId) ?? new Set<string>()
-      set.add(row.habitId)
-      todayHabits.set(row.childId, set)
+      // 只统计仍然有效的行为项，避免删除行为项后出现「今天 8/7 项」
+      if (validHabitIds.has(row.habitId)) {
+        const set = todayHabits.get(row.childId) ?? new Set<string>()
+        set.add(row.habitId)
+        todayHabits.set(row.childId, set)
+      }
     }
     const at = row.at.getTime()
     if (at > (lastCheckin.get(row.childId) ?? 0)) lastCheckin.set(row.childId, at)
@@ -170,8 +187,9 @@ export function getTeacherOverview(classroomId: string): TeacherOverview {
       stage: growthStage(growth),
       familyId: c.familyId,
       familyCode: family?.code ?? '',
-      weekStars: weekStars.get(c.id) ?? 0,
-      todayStars: todayStars.get(c.id) ?? 0,
+      // 撤回上周的发星可能让本周净值为负，展示上下限为 0
+      weekStars: Math.max(0, weekStars.get(c.id) ?? 0),
+      todayStars: Math.max(0, todayStars.get(c.id) ?? 0),
       todayCheckins: todayCheckins.get(c.id) ?? 0,
       checkedHabits: [...(todayHabits.get(c.id) ?? [])],
       lastCheckinAt: lastCheckin.get(c.id) ?? null,
@@ -219,6 +237,8 @@ export function getTeacherOverview(classroomId: string): TeacherOverview {
         delta: r.delta,
         reason: r.reason,
         at: r.at.getTime(),
+        undone: undoneIds.has(r.id),
+        isUndo: !!r.refId,
       }
     }),
   }

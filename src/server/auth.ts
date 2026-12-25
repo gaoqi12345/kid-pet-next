@@ -2,7 +2,7 @@ import { cache } from 'react'
 import { cookies } from 'next/headers'
 import { SignJWT, jwtVerify } from 'jose'
 import { compare, hash } from 'bcryptjs'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import { db } from './db'
 import { classrooms, families, users } from './db/schema'
 
@@ -16,9 +16,13 @@ export interface Session {
   classroomId: string
   familyId?: string
   pinVersion?: number
+  passwordVersion?: number
 }
 
 const WEAK_SECRETS = new Set(['', 'dev-secret-change-me', 'change-me-to-a-long-random-string'])
+/** 账号不存在时做一次同等成本的 bcrypt 比较，避免通过响应耗时枚举有效账号 */
+const DUMMY_BCRYPT_HASH = '$2b$10$0EeEA7GocVYbxyLDczk8ceu.wZ9zXbjFgl93Q/WAh./EvnxV.zOra'
+
 let cachedSecret: Uint8Array | null = null
 
 function getAuthSecret(): Uint8Array {
@@ -72,9 +76,11 @@ async function readSessionUncached(): Promise<Session | null> {
       classroomId: payload.classroomId,
       familyId: typeof payload.familyId === 'string' ? payload.familyId : undefined,
       pinVersion: typeof payload.pinVersion === 'number' ? payload.pinVersion : undefined,
+      passwordVersion:
+        typeof payload.passwordVersion === 'number' ? payload.passwordVersion : undefined,
     }
 
-    // 数据库重建/换班或老师重置成员密码后，旧 Cookie 直接失效
+    // 数据库重建/换班或改密后，旧 Cookie 直接失效
     if (session.role === 'parent') {
       if (!session.familyId) return null
       const hit = db
@@ -88,7 +94,7 @@ async function readSessionUncached(): Promise<Session | null> {
       session.name = hit.name
     } else {
       const hit = db
-        .select({ id: users.id, name: users.name })
+        .select({ id: users.id, name: users.name, passwordVersion: users.passwordVersion })
         .from(users)
         .innerJoin(classrooms, eq(users.classroomId, classrooms.id))
         .where(
@@ -100,6 +106,7 @@ async function readSessionUncached(): Promise<Session | null> {
         )
         .get()
       if (!hit) return null
+      if ((session.passwordVersion ?? 1) !== hit.passwordVersion) return null
       session.name = hit.name
     }
 
@@ -129,8 +136,9 @@ export async function clearSessionCookie() {
 
 /**
  * 统一账号密码登录：
- * 1. 先匹配老师账号（users.email，不区分大小写）
- * 2. 再匹配班级成员账号（families.code，不区分大小写），自动带出所属班级
+ * 1. 先匹配老师账号（users.email，写入时统一小写，直接走唯一索引）
+ * 2. 再匹配班级成员账号（families.code，写入时统一小写，直接走唯一索引）
+ * 3. 账号不存在时仍执行一次 dummy bcrypt，防止通过耗时差异枚举账号
  */
 export async function loginWithPassword(
   account: string,
@@ -142,7 +150,7 @@ export async function loginWithPassword(
   const teacher = db
     .select()
     .from(users)
-    .where(and(sql`lower(${users.email}) = ${normalized}`, eq(users.role, 'teacher')))
+    .where(and(eq(users.email, normalized), eq(users.role, 'teacher')))
     .get()
   if (teacher && teacher.classroomId) {
     if (await verifySecret(password, teacher.passwordHash)) {
@@ -151,6 +159,7 @@ export async function loginWithPassword(
         role: 'teacher',
         name: teacher.name,
         classroomId: teacher.classroomId,
+        passwordVersion: teacher.passwordVersion,
       }
     }
     return null
@@ -162,9 +171,12 @@ export async function loginWithPassword(
     })
     .from(families)
     .innerJoin(classrooms, eq(families.classroomId, classrooms.id))
-    .where(sql`lower(${families.code}) = ${normalized}`)
+    .where(eq(families.code, normalized))
     .get()
-  if (!memberRow) return null
+  if (!memberRow) {
+    await verifySecret(password, DUMMY_BCRYPT_HASH)
+    return null
+  }
   if (!(await verifySecret(password, memberRow.family.pinHash))) return null
 
   return {
@@ -184,7 +196,7 @@ export type ChangePasswordResult =
 /**
  * 当前登录用户（老师或班级成员）自主修改密码：
  * - 校验原密码
- * - 成员账号递增 pinVersion，使其他已登录设备旧 Cookie 自动失效，并返回新 Session 供本机续期
+ * - 老师递增 passwordVersion、成员递增 pinVersion，使其他已登录设备旧 Cookie 自动失效，并返回新 Session 供本机续期
  */
 export async function changeOwnPassword(
   session: Session,
@@ -206,8 +218,18 @@ export async function changeOwnPassword(
       return { ok: false, error: 'wrong-password' }
     }
     const nextHash = await hashSecret(newPassword)
-    db.update(users).set({ passwordHash: nextHash }).where(eq(users.id, user.id)).run()
-    return { ok: true, session }
+    const nextVersion = user.passwordVersion + 1
+    db.update(users)
+      .set({ passwordHash: nextHash, passwordVersion: nextVersion })
+      .where(eq(users.id, user.id))
+      .run()
+    return {
+      ok: true,
+      session: {
+        ...session,
+        passwordVersion: nextVersion,
+      },
+    }
   }
 
   if (!session.familyId) return { ok: false, error: 'not-found' }

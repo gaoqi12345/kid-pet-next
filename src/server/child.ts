@@ -277,7 +277,7 @@ export function getClassroomWall(session: Session): ClassroomWallData {
     : []
   const archiveRows = ids.length
     ? db
-        .select({ childId: petArchives.childId })
+        .select({ childId: petArchives.childId, growth: petArchives.growth })
         .from(petArchives)
         .where(inArray(petArchives.childId, ids))
         .all()
@@ -296,8 +296,10 @@ export function getClassroomWall(session: Session): ClassroomWallData {
   }
 
   const archivesByChild = new Map<string, number>()
+  const archiveGrowthByChild = new Map<string, number>()
   for (const r of archiveRows) {
     archivesByChild.set(r.childId, (archivesByChild.get(r.childId) ?? 0) + 1)
+    archiveGrowthByChild.set(r.childId, (archiveGrowthByChild.get(r.childId) ?? 0) + r.growth)
   }
 
   const unsorted = joined.map(({ child, pet }) => {
@@ -311,6 +313,7 @@ export function getClassroomWall(session: Session): ClassroomWallData {
       modelId: child.modelId,
       stars: child.stars,
       growth: ticked.growth,
+      totalGrowth: ticked.growth + (archiveGrowthByChild.get(child.id) ?? 0),
       stage: growthStage(ticked.growth),
       personality: ticked.personality,
       vitality: petVitality(ticked),
@@ -320,10 +323,12 @@ export function getClassroomWall(session: Session): ClassroomWallData {
     } satisfies ClassmatePetCard
   })
 
+  // 按「成长陪伴值」排名（当前 + 已毕业宠物的累计成长），而不是星星余额：
+  // 花星星照顾宠物会让排名上升，而不是让「囤星不花」的孩子长期第一
   unsorted.sort(
     (a, b) =>
+      b.totalGrowth - a.totalGrowth ||
       b.stars - a.stars ||
-      b.growth - a.growth ||
       a.name.localeCompare(b.name, 'zh-CN'),
   )
 

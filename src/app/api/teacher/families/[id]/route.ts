@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { and, eq, ne, sql } from 'drizzle-orm'
 import { hashSecret, readSession } from '@/server/auth'
+import { rejectCrossSite } from '@/server/csrf'
 import { db } from '@/server/db'
 import { children, families, users } from '@/server/db/schema'
 
@@ -20,6 +21,8 @@ const patchSchema = z.object({
 })
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false }, { status: 401 })
   if (session.role !== 'teacher') return NextResponse.json({ ok: false }, { status: 403 })
@@ -44,12 +47,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const famHit = db
       .select({ id: families.id })
       .from(families)
-      .where(and(sql`lower(${families.code}) = ${lower}`, ne(families.id, id)))
+      .where(and(eq(families.code, lower), ne(families.id, id)))
       .get()
     const usrHit = db
       .select({ id: users.id })
       .from(users)
-      .where(sql`lower(${users.email}) = ${lower}`)
+      .where(eq(users.email, lower))
       .get()
     if (famHit || usrHit) {
       return NextResponse.json({ ok: false, error: 'account-taken' }, { status: 409 })
@@ -84,7 +87,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
   return NextResponse.json({ ok: true })
 }
 
-export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function DELETE(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false }, { status: 401 })
   if (session.role !== 'teacher') return NextResponse.json({ ok: false }, { status: 403 })

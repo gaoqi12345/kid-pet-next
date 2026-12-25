@@ -112,6 +112,7 @@ export function PasswordForm({
 
       {msg && (
         <div
+          role={msg.kind === 'err' ? 'alert' : 'status'}
           className={`toast ${msg.kind === 'err' ? 'warn' : ''}`}
           style={{ marginTop: 8, fontSize: 12.5 }}
         >

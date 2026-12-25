@@ -79,7 +79,10 @@ export interface BootstrapData {
 export interface ActionResult {
   ok: boolean
   reason?: string
+  /** 照顾后的总成长值 */
   growth?: number
+  /** 本次照顾的基础成长增量（不含 bonusGrowth），前端展示「成长 +gain+bonus」 */
+  gain?: number
   bonusGrowth?: number
   stage?: number
   levelUp?: boolean
@@ -96,6 +99,8 @@ export interface ClassmatePetCard {
   modelId: string
   stars: number
   growth: number
+  /** 成长陪伴值：当前宠物成长 + 已毕业备份宠物累计成长（宠物墙排名依据） */
+  totalGrowth: number
   stage: number
   personality: 'lively' | 'gentle' | 'greedy'
   vitality: 'happy' | 'normal' | 'low'

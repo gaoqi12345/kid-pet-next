@@ -103,7 +103,11 @@ export default function LoginPage() {
             />
           </label>
 
-          {error && <div className="toast warn">{error}</div>}
+          {error && (
+            <div role="alert" className="toast warn">
+              {error}
+            </div>
+          )}
 
           <button className="primary-btn" disabled={busy} type="submit">
             {busy ? '登录中…' : '登录'}

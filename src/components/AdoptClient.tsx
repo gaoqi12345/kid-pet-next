@@ -3,12 +3,13 @@
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { PET_MODELS, modelById } from '@/data/pets'
 import { evolutionOf } from '@/data/evolutions'
 import { rememberChild } from '@/lib/client'
+import { stopSpeech } from '@/lib/speech'
 import { prefetchModel } from '@/pet/modelCache'
-import { Portal } from './Portal'
+import { Modal } from './Portal'
 
 const GltfPet = dynamic(() => import('@/pet/GltfPet').then((m) => m.GltfPet), {
   ssr: false,
@@ -35,6 +36,8 @@ export function AdoptClient({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const submitting = useRef(false)
+
+  useEffect(() => () => stopSpeech(), [])
 
   const models = PET_MODELS.filter((m) => {
     if (m.kind !== 'gltf') return false
@@ -108,8 +111,9 @@ export function AdoptClient({
           <h2>小朋友名字与头像</h2>
           <div style={{ display: 'flex', gap: 8 }}>
             <select
+              aria-label="选择头像"
               className="inline-input"
-              style={{ width: 62 }}
+              style={{ width: 64 }}
               value={avatar}
               onChange={(e) => setAvatar(e.target.value)}
             >
@@ -120,6 +124,7 @@ export function AdoptClient({
               ))}
             </select>
             <input
+              aria-label="小朋友名字"
               className="inline-input"
               value={name}
               maxLength={12}
@@ -131,15 +136,16 @@ export function AdoptClient({
         </div>
 
         <div className="panel">
-          <h2>选一只幼年体（点一下预览）</h2>
+          <h2>选一只幼年体（点一下预览 3D 样子）</h2>
           <div className="pet-grid" style={{ paddingBottom: 0 }}>
             {models.map((m) => (
               <button
                 type="button"
                 key={m.id}
                 className={`pet-card ${m.id === modelId ? 'on' : ''}`}
-                onPointerEnter={() => prefetchModel(m.path, m.textures)}
-                onTouchStart={() => prefetchModel(m.path, m.textures)}
+                onPointerEnter={(e) => {
+                  if (e.pointerType === 'mouse') prefetchModel(m.path, m.textures)
+                }}
                 onClick={() => setPreviewId(m.id)}
               >
                 <span className="pet-ico">{m.icon}</span>
@@ -151,7 +157,11 @@ export function AdoptClient({
           </div>
         </div>
 
-        {error && <div className="bubble" style={{ color: '#c4553d' }}>{error}</div>}
+        {error && (
+          <div className="bubble" role="alert" style={{ color: '#c4553d' }}>
+            {error}
+          </div>
+        )}
 
         <button className="primary-btn" type="submit" disabled={busy}>
           {busy ? '领养中…' : `开始养「${modelById(modelId).name}」`}
@@ -159,64 +169,56 @@ export function AdoptClient({
       </form>
 
       {preview && (
-        <Portal>
-          <div
-            className="scrim celebrate"
-            style={{ position: 'fixed' }}
-            onClick={() => setPreviewId(null)}
-          >
-            <div
-              className="level-card"
-              style={{ padding: 0, overflow: 'hidden', width: 'min(360px, 88%)' }}
-              onClick={(e) => e.stopPropagation()}
-            >
-              <div className="pet-preview" style={{ height: '38vh', minHeight: 240 }}>
-                <GltfPet
-                  key={preview.id}
-                  src={preview.path}
-                  stage={0}
-                  cue={null}
-                  idleClips={preview.idleClips}
-                  actionClips={preview.actionClips}
-                  rotationY={preview.rotationY}
-                  textures={preview.textures}
-                />
-                <div className="preview-name">
-                  {preview.icon} {preview.name}
-                  <span>{preview.tag}</span>
-                </div>
-              </div>
-              <div style={{ padding: '14px 16px 18px', textAlign: 'center' }}>
-                <div className="level-desc">
-                  {(() => {
-                    const info = evolutionOf(preview.id)
-                    if (!info) return '特别伙伴 · 长大后会变得更威风'
-                    return info.chain.forms.length >= 3
-                      ? '幼年体 · 长大后会进化 2 次'
-                      : '幼年体 · 长大后会进化 1 次'
-                  })()}
-                </div>
-                <button
-                  className="primary-btn"
-                  style={{ marginTop: 12, width: '100%' }}
-                  onClick={() => {
-                    setModelId(preview.id)
-                    setPreviewId(null)
-                  }}
-                >
-                  就选它
-                </button>
-                <button
-                  className="ghost-btn"
-                  style={{ marginTop: 8, width: '100%' }}
-                  onClick={() => setPreviewId(null)}
-                >
-                  再看看
-                </button>
+        <Modal label={`预览 ${preview.name}`} onClose={() => setPreviewId(null)}>
+          <div className="level-card media" style={{ width: 'min(360px, 88%)' }}>
+            <div className="pet-preview" style={{ height: '36vh', minHeight: 224, borderRadius: 0 }}>
+              <GltfPet
+                key={preview.id}
+                src={preview.path}
+                stage={0}
+                cue={null}
+                idleClips={preview.idleClips}
+                actionClips={preview.actionClips}
+                rotationY={preview.rotationY}
+                textures={preview.textures}
+              />
+              <div className="preview-name">
+                {preview.icon} {preview.name}
+                <span>{preview.tag}</span>
               </div>
             </div>
+            <div style={{ padding: '14px 16px 18px', textAlign: 'center' }}>
+              <div className="level-desc">
+                {(() => {
+                  const info = evolutionOf(preview.id)
+                  if (!info) return '特别伙伴 · 长大后会变得更威风'
+                  return info.chain.forms.length >= 3
+                    ? `幼年体 · 长大后依次进化：${info.chain.forms.map((id) => modelById(id).name).join(' → ')}`
+                    : `幼年体 · 长大后进化：${info.chain.forms.map((id) => modelById(id).name).join(' → ')}`
+                })()}
+              </div>
+              <button
+                type="button"
+                className="primary-btn"
+                style={{ marginTop: 12, width: '100%' }}
+                onClick={() => {
+                  setModelId(preview.id)
+                  setPreviewId(null)
+                }}
+              >
+                就选它
+              </button>
+              <button
+                type="button"
+                className="ghost-btn"
+                style={{ marginTop: 8, width: '100%' }}
+                onClick={() => setPreviewId(null)}
+              >
+                再看看
+              </button>
+            </div>
           </div>
-        </Portal>
+        </Modal>
       )}
     </div>
   )

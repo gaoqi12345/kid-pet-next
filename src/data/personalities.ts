@@ -13,6 +13,14 @@ export const PERSONALITY: Record<
 /** 每次喂食顺带补充一点精力，避免宠物长期太累无法玩耍 */
 export const FEED_ENERGY_GAIN = 6
 
+export const PERSONALITIES: readonly Personality[] = ['lively', 'gentle', 'greedy']
+
+/** 领养 / 老师建号 / 毕业换新宠时随机分配性格 */
+export function randomPersonality(rand: () => number = Math.random): Personality {
+  const idx = Math.min(PERSONALITIES.length - 1, Math.floor(rand() * PERSONALITIES.length))
+  return PERSONALITIES[idx]
+}
+
 export const PERSONALITY_META: Record<Personality, { label: string; emoji: string; blurb: string }> = {
   lively: { label: '活泼', emoji: '⚡️', blurb: '爱跑爱跳，饿得也快' },
   gentle: { label: '温柔', emoji: '🌸', blurb: '安安静静，心情很稳' },

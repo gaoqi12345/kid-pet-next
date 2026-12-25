@@ -4,7 +4,7 @@
   --surface: #fffdf9;
   --surface-soft: #fff9f0;
   --ink: #3f2d1b;
-  --ink-soft: #8e765c;
+  --ink-soft: #7a6248;
   --coral: #ff7b54;
   --coral-deep: #e8623d;
   --mint: #2dc49c;
@@ -45,6 +45,15 @@ body {
   -webkit-font-smoothing: antialiased;
   text-rendering: optimizeLegibility;
   user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 输入框与需要复制的文本（如老师分发的成员账号）允许长按选中 */
+input,
+textarea,
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
 }
 
 button {
@@ -70,6 +79,8 @@ a {
 .shell {
   position: relative;
   width: min(500px, 100%);
+  /* 旧内核 WebView 不支持 dvh 时回退到 vh，避免高度塌缩无法滚动 */
+  height: 100vh;
   height: 100dvh;
   margin: 0 auto;
   overflow: hidden;
@@ -112,15 +123,34 @@ a {
 }
 
 .page-title {
+  min-width: 0;
   font-size: 19px;
   font-weight: 900;
   letter-spacing: 0.4px;
   color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.topbar > a,
+.topbar > button {
+  flex-shrink: 0;
+}
+/* 顶栏右侧的班级名/姓名等长文本单行省略，避免 12 字昵称、20 字班级名撑破布局 */
+.topbar > .muted,
+.topbar > .class-badge {
+  min-width: 0;
+  max-width: 42%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .name-chip {
   display: inline-flex;
   align-items: center;
+  min-width: 0;
+  max-width: 64%;
   gap: 8px;
   padding: 5px 12px 5px 6px;
   border-radius: 999px;
@@ -139,25 +169,41 @@ a {
   font-size: 19px;
   line-height: 1;
 }
+.name-chip .avatar {
+  flex-shrink: 0;
+}
 .name-chip .name-meta {
   display: flex;
   flex-direction: column;
+  flex: 0 1 auto;
+  min-width: 0;
   line-height: 1.15;
 }
 .name-chip .name {
   font-size: 15px;
   font-weight: 800;
   letter-spacing: 0.2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .name-chip .cls {
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 700;
   color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .class-badge {
-  display: inline-flex;
-  align-items: center;
+  display: inline-block;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+  line-height: 1.4;
   padding: 4px 10px;
   border-radius: 999px;
   font-size: 11.5px;
@@ -167,6 +213,8 @@ a {
   border: 1px solid rgba(226, 156, 52, 0.28);
 }
 .name-chip .stage {
+  flex-shrink: 0;
+  white-space: nowrap;
   font-size: 11px;
   font-weight: 800;
   color: #fff;
@@ -209,16 +257,17 @@ a {
 
 .topbar-right {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
-  gap: 6px;
+  gap: 10px;
 }
 
 .icon-chip {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
+  width: 42px;
+  height: 42px;
   border-radius: 50%;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -443,8 +492,20 @@ a {
 .decor {
   position: absolute;
   z-index: 1;
+  line-height: 1;
   pointer-events: none;
   text-shadow: 0 4px 8px rgba(130, 86, 44, 0.16);
+}
+/* 地面家具的椭圆接触阴影，让贴纸“落地”而不是飘着 */
+.decor-shadow {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  bottom: -3px;
+  height: 9px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(140, 92, 50, 0.28), rgba(140, 92, 50, 0) 70%);
+  z-index: -1;
 }
 .decor-rug {
   left: 50%;
@@ -461,25 +522,83 @@ a {
   );
   text-shadow: none;
 }
+/* 左前景：小窝 */
 .decor-bed {
-  left: 7%;
-  bottom: 16%;
-  font-size: 48px;
+  left: 5%;
+  bottom: 13%;
+  font-size: 46px;
 }
+/* 顶部吊灯：从天花板垂下，带暖光呼吸光晕（纯 radial-gradient，不用 backdrop-filter） */
 .decor-lamp {
-  right: 8%;
-  bottom: 30%;
-  font-size: 36px;
+  left: 24%;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-shadow: none;
 }
+.lamp-cord {
+  display: block;
+  width: 2px;
+  height: 26px;
+  border-radius: 2px;
+  background: rgba(150, 108, 66, 0.38);
+}
+.lamp-star {
+  position: relative;
+  font-size: 28px;
+  margin-top: -2px;
+  filter: drop-shadow(0 2px 4px rgba(214, 150, 40, 0.35));
+}
+.lamp-glow {
+  position: absolute;
+  left: 50%;
+  top: 4px;
+  width: 104px;
+  height: 104px;
+  margin-left: -52px;
+  border-radius: 50%;
+  background: radial-gradient(
+    circle at center,
+    rgba(255, 221, 128, 0.62) 0%,
+    rgba(255, 210, 110, 0.26) 42%,
+    rgba(255, 210, 110, 0) 70%
+  );
+  animation: lamp-glow 3.2s ease-in-out infinite;
+}
+@keyframes lamp-glow {
+  0%,
+  100% {
+    opacity: 0.55;
+    transform: scale(0.94);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+}
+/* 右前景：盆栽（窗户下方、性格标签上方） */
 .decor-plant {
-  right: 6%;
-  bottom: 15%;
-  font-size: 44px;
-}
-.decor-balloons {
-  left: 7%;
-  top: 12%;
+  right: 5%;
+  bottom: 19%;
   font-size: 42px;
+}
+/* 左墙：气球（避开左上角状态胶囊） */
+.decor-balloons {
+  left: 5%;
+  top: 24%;
+  font-size: 38px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.balloon-string {
+  order: 2;
+  display: block;
+  width: 1.5px;
+  height: 16px;
+  margin-top: -3px;
+  background: rgba(150, 108, 66, 0.32);
 }
 
 .stage-mood {
@@ -493,6 +612,10 @@ a {
   font-weight: 800;
   border: 1px solid rgba(255, 255, 255, 0.85);
   box-shadow: var(--shadow-xs);
+  max-width: calc(100% - 24px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   pointer-events: none;
   animation: bubble-in 0.24s var(--ease-out) both;
 }
@@ -559,7 +682,7 @@ a {
   right: -6px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.3;
   font-weight: 800;
   color: var(--ink);
@@ -586,19 +709,29 @@ a {
   cursor: default;
   box-shadow: 0 4px 0 rgba(130, 96, 62, 0.14);
 }
+/* 受阻态：视觉弱化但仍可点击，点了会告诉小朋友原因并引导去商店 */
+.action.is-blocked {
+  opacity: 0.58;
+  filter: saturate(0.55);
+  box-shadow: 0 4px 0 rgba(130, 96, 62, 0.16);
+}
+.action.is-blocked:active {
+  transform: translateX(2px);
+}
 
 /* ---------- 4 维状态条 ---------- */
 .stat-pills {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
-  gap: 8px;
+  gap: 6px;
   margin-top: 12px;
 }
 .stat-pill {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  padding: 7px 9px;
+  min-width: 0;
+  padding: 7px 7px;
   border-radius: 15px;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -621,6 +754,15 @@ a {
   justify-content: space-between;
   font-size: 12px;
   color: var(--ink-soft);
+}
+.sp-top .sp-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--ink-soft);
+  white-space: nowrap;
 }
 .sp-top b {
   font-size: 12.5px;
@@ -779,7 +921,8 @@ a {
   border: 1.5px solid var(--line-strong);
   background: #fff;
   text-align: center;
-  font-size: 14px;
+  /* ≥16px：iOS Safari 聚焦输入框时不会强制放大页面 */
+  font-size: 16px;
   font-weight: 700;
   outline: none;
   transition: border-color 0.16s ease;
@@ -1038,10 +1181,22 @@ a {
   display: flex;
   align-items: flex-end;
   justify-content: center;
+  overscroll-behavior: contain;
   animation: fadein 0.18s ease both;
 }
 .scrim.celebrate {
   align-items: center;
+}
+.modal-box {
+  display: flex;
+  justify-content: center;
+  width: 100%;
+  max-height: 100%;
+  outline: none;
+}
+.scrim.celebrate .modal-box {
+  align-items: center;
+  margin: auto 0;
 }
 @keyframes fadein {
   from {
@@ -1055,6 +1210,11 @@ a {
   border-radius: 28px 28px 0 0;
   padding: 20px 18px calc(22px + env(safe-area-inset-bottom));
   box-shadow: 0 -10px 36px rgba(100, 66, 32, 0.2);
+  /* 短屏/微信内嵌/软键盘弹起时可滚动，底部按钮不被裁掉 */
+  max-height: calc(100vh - 28px);
+  max-height: min(88dvh, calc(100dvh - 28px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   animation: sheet-in 0.24s var(--ease-out) both;
 }
 @keyframes sheet-in {
@@ -1083,7 +1243,15 @@ a {
   text-align: center;
   border: 1px solid rgba(255, 255, 255, 0.9);
   box-shadow: 0 22px 54px rgba(84, 52, 22, 0.28);
+  max-height: calc(100vh - 28px);
+  max-height: min(88dvh, calc(100dvh - 28px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   animation: pop 0.26s var(--ease-spring) both;
+}
+/* 顶部带 3D 舞台的弹窗卡片（预览/回忆/参观）：无内边距，圆角由滚动裁剪 */
+.level-card.media {
+  padding: 0;
 }
 @keyframes pop {
   from {
@@ -1231,7 +1399,7 @@ a {
   font-weight: 800;
 }
 .pet-tag {
-  font-size: 10px;
+  font-size: 11px;
   color: var(--ink-soft);
 }
 .pet-badge {
@@ -1240,7 +1408,7 @@ a {
   right: -4px;
   padding: 2px 7px;
   border-radius: 999px;
-  font-size: 9px;
+  font-size: 11px;
   font-weight: 800;
   color: #fff;
   background: linear-gradient(180deg, #ffb463, #ff7b54);
@@ -1311,14 +1479,21 @@ a {
   display: flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   font-size: 14px;
   font-weight: 800;
   color: var(--ink);
+  white-space: nowrap;
+}
+.archive-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .archive-stage {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   color: #a9630c;
   background: #fff0c7;
@@ -1347,6 +1522,7 @@ a {
   flex-direction: column;
   align-items: center;
   gap: 4px;
+  min-width: 0;
   padding: 16px 10px 14px;
   border-radius: 22px;
   background: var(--surface);
@@ -1366,12 +1542,20 @@ a {
   line-height: 1;
 }
 .kid-name {
+  max-width: 100%;
   font-size: 14px;
   font-weight: 800;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kid-sub {
+  max-width: 100%;
   font-size: 11px;
   color: var(--ink-soft);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kid-stars {
   padding: 2px 9px;
@@ -1395,7 +1579,7 @@ a {
   right: -4px;
   padding: 2px 8px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 800;
   color: #fff;
   background: linear-gradient(160deg, #ffb463, #ff7b54);
@@ -1406,12 +1590,13 @@ a {
   flex-wrap: wrap;
   justify-content: center;
   gap: 4px;
+  min-height: 18px;
   margin-top: 2px;
 }
 .kid-tag-pill {
   padding: 1px 7px;
   border-radius: 999px;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 700;
   color: #20886b;
   background: #eaf9f4;
@@ -1589,17 +1774,53 @@ a {
   }
 }
 
-@media (max-height: 680px) {
+@media (max-height: 700px) {
+  /* iPhone SE / 微信内嵌短屏：压缩首页间距，让「今天做到了吗」打卡区在首屏露头 */
+  .page {
+    padding-top: calc(8px + env(safe-area-inset-top));
+  }
+  .topbar {
+    min-height: 42px;
+  }
+  .bubble {
+    margin: 6px 0 2px;
+    padding: 6px 14px;
+    font-size: 13px;
+  }
   .stage-wrap {
-    height: 224px;
+    height: 196px;
+    margin-top: 6px;
+  }
+  .actions {
+    gap: 14px;
+    padding: 8px 0 2px;
   }
   .action {
-    width: 76px;
-    height: 76px;
+    width: 72px;
+    height: 72px;
     border-radius: 24px;
   }
   .action .ico {
-    font-size: 24px;
+    font-size: 23px;
+  }
+  .stat-pills {
+    margin-top: 8px;
+    gap: 6px;
+  }
+  .stat-pill {
+    padding: 5px 8px;
+  }
+  .tricks {
+    margin-top: 8px;
+  }
+  .trick {
+    padding: 6px 10px;
+  }
+  .growth {
+    padding: 7px 12px;
+  }
+  .page.home > .panel {
+    margin-top: 10px;
   }
 }
 
@@ -1620,4 +1841,306 @@ select:focus-visible {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ---------- 交互动线补充：商店锚点、引导卡、撤回、教师巡检、教师管理 ---------- */
+.panel[id] {
+  scroll-margin-top: 12px;
+}
+.panel.flash {
+  animation: panel-flash 1.6s var(--ease-out) 1;
+}
+@keyframes panel-flash {
+  0%,
+  60% {
+    border-color: rgba(255, 123, 84, 0.65);
+    box-shadow: 0 0 0 4px rgba(255, 180, 99, 0.35), var(--shadow-sm);
+  }
+  100% {
+    border-color: var(--line);
+    box-shadow: var(--shadow-sm);
+  }
+}
+
+.item-effects {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 3px;
+}
+.fx-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  line-height: 1.4;
+  white-space: nowrap;
+  color: #8a5a1c;
+  background: #fff1d9;
+}
+.fx-tag.mood {
+  color: #b0436a;
+  background: #ffeef3;
+}
+.fx-tag.grow {
+  color: #1f8a6c;
+  background: #e8f8f2;
+}
+.fx-tag.energy {
+  color: #3c76b8;
+  background: #eaf3fd;
+}
+.item-desc {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-soft);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.panel-head h2 {
+  margin: 0;
+  min-width: 0;
+}
+.undo-pill {
+  flex-shrink: 0;
+  padding: 7px 12px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #b4471f;
+  background: #fff0e6;
+  border: 1.5px solid rgba(232, 98, 61, 0.32);
+  animation: bubble-in 0.2s var(--ease-out) both;
+}
+.undo-pill:active {
+  transform: scale(0.95);
+}
+
+.guide-emoji {
+  font-size: 52px;
+  line-height: 1.1;
+  text-align: center;
+}
+.guide-text {
+  margin: 8px 0 14px;
+  text-align: center;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1.55;
+  color: #6f573d;
+}
+.primary-btn.block {
+  display: flex;
+  width: 100%;
+  text-decoration: none;
+}
+
+.teacher-guard {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 8px 10px 8px 12px;
+  border-radius: 16px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #6b4a1e;
+  background: #fff3d6;
+  border: 1.5px dashed rgba(214, 150, 40, 0.5);
+}
+.teacher-guard.unlocked {
+  color: #1f7d69;
+  background: #e8f8f2;
+  border-color: rgba(45, 196, 156, 0.45);
+}
+.teacher-guard .tg-text {
+  flex: 1;
+  min-width: 0;
+}
+.teacher-guard select {
+  max-width: 38%;
+  padding: 4px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--line-strong);
+  background: #fff;
+  font-size: 16px;
+}
+
+.grad-guide {
+  padding: 12px 14px;
+  border-radius: 18px;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.5;
+  color: #7a4a0c;
+  background: linear-gradient(135deg, #fff5d6 0%, #ffe6b8 100%);
+  border: 1.5px solid rgba(235, 168, 48, 0.35);
+}
+.pet-done {
+  position: absolute;
+  bottom: -6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  color: #1f7d69;
+  background: #e3f7f1;
+  border: 1px solid #fff;
+}
+
+/* 教师端：搜索、快选芯片、行为项双行编辑、成员行 */
+.search-input {
+  width: 100%;
+  padding: 9px 12px;
+  border-radius: 14px;
+  border: 1.5px solid var(--line-strong);
+  background: #fff;
+  font-size: 16px;
+  outline: none;
+}
+.search-input:focus {
+  border-color: var(--coral);
+}
+.chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 0;
+}
+.chip-row + .chip-row {
+  padding-top: 0;
+}
+.award-pick {
+  max-height: 232px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 4px 0 8px;
+  border-bottom: 1px solid var(--line);
+}
+.ghost-btn.tiny.chip {
+  padding: 7px 11px;
+  font-size: 13px;
+}
+
+.habit-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 8px;
+  margin: 0 -8px;
+  border-radius: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.habit-edit.dirty {
+  background: #fff6e6;
+  box-shadow: inset 3px 0 0 #ffb463;
+}
+.he-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.he-line .inline-input {
+  padding: 6px 6px;
+}
+.he-line .icon-input {
+  width: 52px;
+  flex-shrink: 0;
+}
+.he-line .label-input {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  text-align: left;
+}
+.he-line .num-input {
+  width: 54px;
+  flex-shrink: 0;
+}
+.he-actions {
+  display: flex;
+  gap: 6px;
+  margin-left: auto;
+}
+.he-dirty-tip {
+  font-size: 11px;
+  font-weight: 800;
+  color: #c27d1c;
+}
+
+.member-row {
+  flex-wrap: wrap;
+}
+.member-row .row-label {
+  white-space: normal;
+}
+.account-code {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 6px;
+  font-family: ui-monospace, 'SFMono-Regular', Menlo, Consolas, monospace;
+  font-size: 12px;
+  color: #6b4a1e;
+  background: #fff3d6;
+}
+.created-card {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: #e8f8f2;
+  border: 1.5px solid rgba(45, 196, 156, 0.35);
+  font-size: 13px;
+  line-height: 1.6;
+  color: #1f5f50;
+}
+
+.award-time {
+  margin-left: 6px;
+  font-size: 11px;
+  color: var(--ink-soft);
+}
+
+/* 周报：今天高亮、收支流水 */
+.report-day {
+  font-size: 11px;
+  color: var(--ink-soft);
+  margin-top: 6px;
+  line-height: 1.25;
+}
+.report-day.today {
+  color: var(--coral-deep);
+  font-weight: 800;
+}
+.ledger-delta {
+  flex-shrink: 0;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+.ledger-delta.plus {
+  color: #b47318;
+}
+.ledger-delta.minus {
+  color: #c84b30;
+}
+.streak-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: #a1530f;
+  background: linear-gradient(180deg, #fff3d0, #ffe1a6);
 }

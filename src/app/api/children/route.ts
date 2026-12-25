@@ -2,11 +2,14 @@ import { NextResponse } from 'next/server'
 import { z } from 'zod'
 import { eq } from 'drizzle-orm'
 import { clearSessionCookie, readSession } from '@/server/auth'
+import { rejectCrossSite } from '@/server/csrf'
 import { db } from '@/server/db'
 import { activeDays, children, inventory, ledger, pets } from '@/server/db/schema'
 import { dayKey } from '@/server/child'
 import { PET_MODELS } from '@/data/pets'
 import { evolutionOf } from '@/data/evolutions'
+import { NEW_PET_STATS } from '@/data/growth'
+import { randomPersonality } from '@/data/personalities'
 
 export const runtime = 'nodejs'
 
@@ -17,6 +20,8 @@ const schema = z.object({
 })
 
 export async function POST(req: Request) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) {
     await clearSessionCookie()
@@ -66,19 +71,16 @@ export async function POST(req: Request) {
       tx.insert(pets)
         .values({
           childId: id,
-          personality: 'lively',
+          personality: randomPersonality(),
           growth: 0,
           seenStage: 0,
-          hunger: 70,
-          mood: 80,
-          clean: 90,
-          energy: 90,
+          ...NEW_PET_STATS,
           lastTickAt: now,
         })
         .run()
 
       tx.insert(inventory).values({ childId: id, itemId: 'cookie', qty: 1 }).run()
-      tx.insert(activeDays).values({ childId: id, day: dayKey() }).run()
+      tx.insert(activeDays).values({ childId: id, day: dayKey(now) }).run()
       tx.insert(ledger)
         .values({ id: crypto.randomUUID(), childId: id, delta: 6, kind: 'gift', reason: '见面礼', at: now })
         .run()

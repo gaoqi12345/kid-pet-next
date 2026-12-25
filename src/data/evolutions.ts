@@ -5,7 +5,7 @@ export interface EvolutionChain {
 }
 
 /**
- * 只收“同一只宠物的不同形态”，不是同一只的（陶陶/毛毛/爪爪、黑化加尔等）不放进链。
+ * 只收“同一只宠物的成长进化形态”，独立特殊形态（如黑化加尔等）不放进进化链。
  * 两条星光链是「星光 / 月光」两个分支，各自从小长到大。
  */
 export const EVOLUTION_CHAINS: EvolutionChain[] = [

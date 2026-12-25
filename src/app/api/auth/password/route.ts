@@ -7,6 +7,7 @@ import {
   setSessionCookie,
 } from '@/server/auth'
 import { checkRateLimit, clearRateLimit, recordRateLimitFailure } from '@/server/rate-limit'
+import { rejectCrossSite } from '@/server/csrf'
 
 export const runtime = 'nodejs'
 
@@ -16,6 +17,8 @@ const schema = z.object({
 })
 
 export async function POST(req: Request) {
+  const csrf = rejectCrossSite(req)
+  if (csrf) return csrf
   const session = await readSession()
   if (!session) return NextResponse.json({ ok: false, error: 'unauthorized' }, { status: 401 })
 

@@ -1,4 +1,4 @@
-import { and, count, eq, gte, sql } from 'drizzle-orm'
+import { and, count, desc, eq, gte, sql } from 'drizzle-orm'
 import { db } from './db'
 import {
   activeDays,
@@ -15,14 +15,16 @@ import {
   placedItems,
 } from './db/schema'
 import { computeTickedPet, dayKey } from './child'
-import { clamp, FEED_ENERGY_GAIN } from '@/data/personalities'
+import { clamp, FEED_ENERGY_GAIN, randomPersonality } from '@/data/personalities'
 import {
   careGrowthBonus,
-  GROWTH_PLAY,
   GROWTH_WASH,
   growthFromFood,
+  growthFromToy,
   growthStage,
+  NEW_PET_STATS,
   SWITCH_MIN_STAGE,
+  WASH_CLEAN_GAIN,
 } from '@/data/growth'
 import { itemById } from '@/data/items'
 import { PET_MODELS } from '@/data/pets'
@@ -31,7 +33,10 @@ import { evolutionOf } from '@/data/evolutions'
 export type ActionResult = {
   ok: boolean
   reason?: string
+  /** 照顾后的总成长值 */
   growth?: number
+  /** 本次照顾的基础成长增量（不含 bonusGrowth） */
+  gain?: number
   bonusGrowth?: number
   stage?: number
   levelUp?: boolean
@@ -148,7 +153,7 @@ export function feed(childId: string, itemId: string): ActionResult {
       .run()
 
     ensureActiveDay(tx, childId, today)
-    return { ok: true, growth, bonusGrowth, stage, levelUp: stage > before }
+    return { ok: true, growth, gain, bonusGrowth, stage, levelUp: stage > before }
   })
 }
 
@@ -176,7 +181,7 @@ export function wash(childId: string): ActionResult {
     tx.update(pets)
       .set({
         hunger: pet.hunger,
-        clean: clamp(pet.clean + 32),
+        clean: clamp(pet.clean + WASH_CLEAN_GAIN),
         mood: clamp(pet.mood + 6),
         energy: clamp(pet.energy - 4),
         growth,
@@ -186,7 +191,7 @@ export function wash(childId: string): ActionResult {
       .run()
 
     ensureActiveDay(tx, childId, today)
-    return { ok: true, growth, bonusGrowth, stage, levelUp: stage > before }
+    return { ok: true, growth, gain: GROWTH_WASH, bonusGrowth, stage, levelUp: stage > before }
   })
 }
 
@@ -229,7 +234,8 @@ export function play(childId: string, itemId: string): ActionResult {
 
     const before = growthStage(pet.growth)
     const bonusGrowth = careGrowthBonus(pet)
-    const growth = pet.growth + GROWTH_PLAY + bonusGrowth
+    const gain = growthFromToy(item)
+    const growth = pet.growth + gain + bonusGrowth
     const stage = growthStage(growth)
 
     tx.update(pets)
@@ -245,7 +251,7 @@ export function play(childId: string, itemId: string): ActionResult {
       .run()
 
     ensureActiveDay(tx, childId, today)
-    return { ok: true, growth, bonusGrowth, stage, levelUp: stage > before }
+    return { ok: true, growth, gain, bonusGrowth, stage, levelUp: stage > before }
   })
 }
 
@@ -298,6 +304,63 @@ export function checkIn(childId: string, habitId: string): ActionResult {
     ensureActiveDay(tx, childId, today)
 
     return { ok: true, stars: habit.stars }
+  })
+}
+
+/** 误触后可撤回的时间窗口 */
+export const UNDO_CHECKIN_WINDOW_MS = 60_000
+
+/**
+ * 撤回今天 60 秒内该习惯最近的一次打卡，并扣回对应星星。
+ * - 没有可撤回的打卡：reason 'no-checkin'
+ * - 星星已经花掉、余额不足：reason 'spent'
+ */
+export function undoCheckin(childId: string, habitId: string, nowMs = Date.now()): ActionResult {
+  const now = new Date(nowMs)
+  const today = dayKey(now)
+
+  return db.transaction((tx) => {
+    const child = tx.select().from(children).where(eq(children.id, childId)).get()
+    if (!child) return { ok: false, reason: 'no-child' }
+
+    const last = tx
+      .select()
+      .from(checkins)
+      .where(
+        and(
+          eq(checkins.childId, childId),
+          eq(checkins.day, today),
+          eq(checkins.habitId, habitId),
+          gte(checkins.at, new Date(nowMs - UNDO_CHECKIN_WINDOW_MS)),
+        ),
+      )
+      .orderBy(desc(checkins.at))
+      .limit(1)
+      .get()
+    if (!last) return { ok: false, reason: 'no-checkin' }
+
+    const debit = tx
+      .update(children)
+      .set({ stars: sql`${children.stars} - ${last.stars}` })
+      .where(and(eq(children.id, childId), gte(children.stars, last.stars)))
+      .run()
+    if (debit.changes === 0) return { ok: false, reason: 'spent' }
+
+    tx.delete(checkins).where(eq(checkins.id, last.id)).run()
+
+    const habit = tx.select({ label: habits.label }).from(habits).where(eq(habits.id, habitId)).get()
+    tx.insert(ledger)
+      .values({
+        id: uid(),
+        childId,
+        delta: -last.stars,
+        kind: 'checkin',
+        reason: `撤回打卡 · ${habit?.label ?? '已停用的习惯'}`,
+        at: now,
+      })
+      .run()
+
+    return { ok: true, stars: child.stars - last.stars }
   })
 }
 
@@ -447,19 +510,31 @@ export function setModel(childId: string, modelId: string): ActionResult {
       })
       .run()
     tx.update(children).set({ modelId }).where(eq(children.id, childId)).run()
-    tx.update(pets).set({ growth: 0, seenStage: 0 }).where(eq(pets.childId, childId)).run()
+    // 新幼宠：成长清零、重新随机性格、四维状态回到健康初始值（不继承旧宠毕业时的脏/困状态）
+    tx.update(pets)
+      .set({
+        growth: 0,
+        seenStage: 0,
+        personality: randomPersonality(),
+        ...NEW_PET_STATS,
+        lastTickAt: new Date(),
+      })
+      .where(eq(pets.childId, childId))
+      .run()
     return { ok: true }
   })
 }
 
 export function restoreArchive(childId: string, archiveId: string): ActionResult {
-  const now = new Date()
+  const nowMs = Date.now()
+  const now = new Date(nowMs)
 
   return db.transaction((tx) => {
     const child = tx.select().from(children).where(eq(children.id, childId)).get()
     if (!child) return { ok: false, reason: 'no-child' }
 
-    const pet = tx.select().from(pets).where(eq(pets.childId, childId)).get()
+    // 先结算离线衰减：换回老朋友不能顺手抹掉这段时间的饥饿/变脏
+    const pet = loadTickedPet(tx, childId, nowMs)
     if (!pet) return { ok: false, reason: 'no-pet' }
 
     if (growthStage(pet.growth) < SWITCH_MIN_STAGE) {
@@ -493,6 +568,11 @@ export function restoreArchive(childId: string, archiveId: string): ActionResult
         growth: archive.growth,
         seenStage: growthStage(archive.growth),
         personality: archive.personality,
+        // 四维状态沿用当前已结算的真实值（同一个小窝、同一段照顾时间）
+        hunger: pet.hunger,
+        mood: pet.mood,
+        clean: pet.clean,
+        energy: pet.energy,
         lastTickAt: now,
       })
       .where(eq(pets.childId, childId))
@@ -502,6 +582,10 @@ export function restoreArchive(childId: string, archiveId: string): ActionResult
 }
 
 export function markSeen(childId: string, stage: number): ActionResult {
-  db.update(pets).set({ seenStage: stage }).where(eq(pets.childId, childId)).run()
-  return { ok: true }
+  const pet = db.select({ growth: pets.growth }).from(pets).where(eq(pets.childId, childId)).get()
+  if (!pet) return { ok: false, reason: 'no-pet' }
+  // 不允许标记超过当前真实阶段，否则之后的进化庆祝弹窗会被永久屏蔽
+  const safe = Math.max(0, Math.min(Math.trunc(stage), growthStage(pet.growth)))
+  db.update(pets).set({ seenStage: safe }).where(eq(pets.childId, childId)).run()
+  return { ok: true, stage: safe }
 }
