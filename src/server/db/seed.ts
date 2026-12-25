@@ -224,7 +224,7 @@ const SEED_CLASSROOMS: SeedClassroom[] = [
         account: 'keke',
         name: '可可',
         avatar: '🐸',
-        modelId: 'robot',
+        modelId: 'abu',
         stars: 28,
         growth: 42,
         seenStage: 0,
@@ -304,6 +304,9 @@ async function main() {
       }
 
       const kidExists = db.select().from(children).where(eq(children.id, k.id)).get()
+      if (kidExists && kidExists.modelId === 'robot') {
+        db.update(children).set({ modelId: k.modelId }).where(eq(children.id, k.id)).run()
+      }
       if (!kidExists) {
         db.insert(children)
           .values({

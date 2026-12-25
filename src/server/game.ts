@@ -25,7 +25,7 @@ import {
   SWITCH_MIN_STAGE,
 } from '@/data/growth'
 import { itemById } from '@/data/items'
-import { ALL_MODELS } from '@/data/pets'
+import { PET_MODELS } from '@/data/pets'
 import { evolutionOf } from '@/data/evolutions'
 
 export type ActionResult = {
@@ -413,7 +413,7 @@ export function toggleDecor(childId: string, itemId: string): ActionResult {
 }
 
 export function setModel(childId: string, modelId: string): ActionResult {
-  const model = ALL_MODELS.find((m) => m.id === modelId)
+  const model = PET_MODELS.find((m) => m.id === modelId)
   if (!model || model.kind !== 'gltf') return { ok: false, reason: 'bad-model' }
   // 只允许选幼年体，不能直接指定进化后的形态
   const nextInfo = evolutionOf(modelId)

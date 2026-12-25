@@ -176,3 +176,63 @@ export async function loginWithPassword(
     pinVersion: memberRow.family.pinVersion,
   }
 }
+
+export type ChangePasswordResult =
+  | { ok: true; session: Session }
+  | { ok: false; error: 'not-found' | 'wrong-password' | 'same-password' }
+
+/**
+ * 当前登录用户（老师或班级成员）自主修改密码：
+ * - 校验原密码
+ * - 成员账号递增 pinVersion，使其他已登录设备旧 Cookie 自动失效，并返回新 Session 供本机续期
+ */
+export async function changeOwnPassword(
+  session: Session,
+  currentPassword: string,
+  newPassword: string,
+): Promise<ChangePasswordResult> {
+  if (currentPassword === newPassword) {
+    return { ok: false, error: 'same-password' }
+  }
+
+  if (session.role === 'teacher') {
+    const user = db
+      .select()
+      .from(users)
+      .where(and(eq(users.id, session.sub), eq(users.role, 'teacher')))
+      .get()
+    if (!user) return { ok: false, error: 'not-found' }
+    if (!(await verifySecret(currentPassword, user.passwordHash))) {
+      return { ok: false, error: 'wrong-password' }
+    }
+    const nextHash = await hashSecret(newPassword)
+    db.update(users).set({ passwordHash: nextHash }).where(eq(users.id, user.id)).run()
+    return { ok: true, session }
+  }
+
+  if (!session.familyId) return { ok: false, error: 'not-found' }
+  const family = db
+    .select()
+    .from(families)
+    .where(and(eq(families.id, session.familyId), eq(families.classroomId, session.classroomId)))
+    .get()
+  if (!family) return { ok: false, error: 'not-found' }
+  if (!(await verifySecret(currentPassword, family.pinHash))) {
+    return { ok: false, error: 'wrong-password' }
+  }
+
+  const nextHash = await hashSecret(newPassword)
+  const nextVersion = family.pinVersion + 1
+  db.update(families)
+    .set({ pinHash: nextHash, pinVersion: nextVersion })
+    .where(eq(families.id, family.id))
+    .run()
+
+  return {
+    ok: true,
+    session: {
+      ...session,
+      pinVersion: nextVersion,
+    },
+  }
+}

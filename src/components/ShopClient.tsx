@@ -4,11 +4,13 @@ import Link from 'next/link'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { SHOP } from '@/data/items'
+import { pickLine } from '@/data/lines'
 import type { ShopItem } from '@/types'
 import type { ActionResult, BootstrapData, ChildState } from '@/types/api'
 import { fetchJson } from '@/lib/client'
 import { useActiveChild } from '@/lib/useActiveChild'
 import { sfx } from '@/lib/sfx'
+import { speak } from '@/lib/speech'
 
 const GROUPS: { kind: ShopItem['kind']; title: string }[] = [
   { kind: 'food', title: '食物' },
@@ -47,7 +49,9 @@ export function ShopClient({
       qc.invalidateQueries({ queryKey: ['bootstrap'] })
       if (res.ok) {
         sfx.buy()
-        setToast('买好啦')
+        const line = pickLine('buy')
+        setToast(line)
+        speak(line, res.child?.voice ?? child?.voice !== false)
       } else {
         sfx.nope()
         if (res.reason === 'poor') setToast('星星不够')

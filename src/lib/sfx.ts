@@ -1,9 +1,40 @@
 let ctx: AudioContext | null = null
+const MUTE_KEY = 'kidpet:muted'
+const listeners = new Set<() => void>()
+
+export function isSoundMuted(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(MUTE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+export function setSoundMuted(muted: boolean) {
+  if (typeof window === 'undefined') return
+  try {
+    if (muted) window.localStorage.setItem(MUTE_KEY, '1')
+    else window.localStorage.removeItem(MUTE_KEY)
+  } catch {
+    // ignore private mode storage errors
+  }
+  listeners.forEach((fn) => fn())
+}
+
+export function subscribeSoundMuted(listener: () => void) {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
 
 function ac(): AudioContext | null {
   if (typeof window === 'undefined') return null
   if (!ctx) {
-    const Ctor = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
     if (!Ctor) return null
     ctx = new Ctor()
   }
@@ -17,43 +48,108 @@ export function unlockAudio() {
 
 type Wave = OscillatorType
 
-function blip(freq: number, dur: number, opts: { type?: Wave; gain?: number; delay?: number; slideTo?: number } = {}) {
+/**
+ * 软萌八音盒/马林巴颗粒音色（圆润正弦波 + 轻泛音包络，告别生硬电子蜂鸣）
+ */
+function chime(
+  freq: number,
+  dur: number,
+  opts: {
+    type?: Wave
+    gain?: number
+    delay?: number
+    slideTo?: number
+    overtone?: boolean
+  } = {},
+) {
+  if (isSoundMuted()) return
   const a = ac()
-  if (!a || a.state !== 'running') return
+  if (!a) return
+  if (a.state === 'suspended') void a.resume()
+  if (a.state !== 'running') return
+
   const t0 = a.currentTime + (opts.delay ?? 0)
   const osc = a.createOscillator()
   const g = a.createGain()
   osc.type = opts.type ?? 'sine'
   osc.frequency.setValueAtTime(freq, t0)
-  if (opts.slideTo) osc.frequency.exponentialRampToValueAtTime(opts.slideTo, t0 + dur)
-  const peak = opts.gain ?? 0.09
+  if (opts.slideTo) {
+    osc.frequency.exponentialRampToValueAtTime(opts.slideTo, t0 + dur)
+  }
+
+  const peak = opts.gain ?? 0.08
   g.gain.setValueAtTime(0.0001, t0)
-  g.gain.exponentialRampToValueAtTime(peak, t0 + 0.012)
+  g.gain.linearRampToValueAtTime(peak, t0 + 0.01)
   g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
   osc.connect(g).connect(a.destination)
   osc.start(t0)
   osc.stop(t0 + dur + 0.02)
+
+  // 叠加高八度柔光泛音，让声音像玩具木琴/风铃一样清脆可爱
+  if (opts.overtone !== false) {
+    const sub = a.createOscillator()
+    const sg = a.createGain()
+    sub.type = 'triangle'
+    sub.frequency.setValueAtTime(freq * 2, t0)
+    if (opts.slideTo) {
+      sub.frequency.exponentialRampToValueAtTime(opts.slideTo * 2, t0 + dur * 0.7)
+    }
+    sg.gain.setValueAtTime(0.0001, t0)
+    sg.gain.linearRampToValueAtTime(peak * 0.25, t0 + 0.008)
+    sg.gain.exponentialRampToValueAtTime(0.0001, t0 + dur * 0.65)
+    sub.connect(sg).connect(a.destination)
+    sub.start(t0)
+    sub.stop(t0 + dur * 0.68)
+  }
 }
 
 export const sfx = {
-  tap: () => blip(620, 0.09, { type: 'triangle', gain: 0.05 }),
+  // 摸摸：可爱的上扬啾啾声（啵啾～）
+  tap: () => {
+    chime(587.33, 0.08, { gain: 0.065, slideTo: 783.99 })
+    chime(880, 0.11, { gain: 0.055, delay: 0.055, slideTo: 1046.5 })
+  },
+  // 拿星星：叮咚闪亮大三和弦琶音
   star: () => {
-    blip(880, 0.12, { type: 'triangle', gain: 0.07 })
-    blip(1320, 0.18, { type: 'triangle', gain: 0.05, delay: 0.07 })
+    chime(783.99, 0.11, { gain: 0.065 })
+    chime(987.77, 0.12, { gain: 0.065, delay: 0.055 })
+    chime(1174.66, 0.14, { gain: 0.07, delay: 0.11 })
+    chime(1567.98, 0.24, { gain: 0.06, delay: 0.165 })
   },
+  // 喂食：软萌的“啊呜～开心”水滴音
   eat: () => {
-    blip(240, 0.09, { type: 'square', gain: 0.04 })
-    blip(180, 0.12, { type: 'square', gain: 0.04, delay: 0.09 })
+    chime(523.25, 0.09, { gain: 0.065, slideTo: 659.25 })
+    chime(659.25, 0.09, { gain: 0.065, delay: 0.09, slideTo: 783.99 })
+    chime(1046.5, 0.16, { gain: 0.055, delay: 0.18 })
   },
-  clean: () => blip(900, 0.3, { type: 'sine', gain: 0.05, slideTo: 260 }),
+  // 洗澡：咕噜咕噜泡泡上浮声
+  clean: () => {
+    chime(493.88, 0.08, { gain: 0.05, slideTo: 659.25 })
+    chime(659.25, 0.08, { gain: 0.055, delay: 0.07, slideTo: 880 })
+    chime(880, 0.1, { gain: 0.055, delay: 0.14, slideTo: 1174.66 })
+    chime(1318.5, 0.18, { gain: 0.05, delay: 0.21 })
+  },
+  // 玩耍：欢快蹦跳三连音
   play: () => {
-    blip(520, 0.1, { type: 'triangle', gain: 0.06 })
-    blip(780, 0.1, { type: 'triangle', gain: 0.06, delay: 0.1 })
-    blip(1040, 0.14, { type: 'triangle', gain: 0.05, delay: 0.2 })
+    chime(659.25, 0.1, { gain: 0.065 })
+    chime(783.99, 0.1, { gain: 0.065, delay: 0.085 })
+    chime(1046.5, 0.18, { gain: 0.065, delay: 0.17, slideTo: 1174.66 })
   },
+  // 购买成功：清脆风铃双音
   buy: () => {
-    blip(700, 0.1, { type: 'sine', gain: 0.06 })
-    blip(1050, 0.16, { type: 'sine', gain: 0.05, delay: 0.08 })
+    chime(698.46, 0.11, { gain: 0.06 })
+    chime(1046.5, 0.2, { gain: 0.065, delay: 0.075 })
   },
-  nope: () => blip(200, 0.16, { type: 'sawtooth', gain: 0.035, slideTo: 140 }),
+  // 升级进化：小号角欢呼琶音
+  levelup: () => {
+    chime(523.25, 0.12, { gain: 0.065 })
+    chime(659.25, 0.12, { gain: 0.065, delay: 0.08 })
+    chime(783.99, 0.12, { gain: 0.07, delay: 0.16 })
+    chime(1046.5, 0.28, { gain: 0.075, delay: 0.24 })
+  },
+  // 不可操作提示：轻柔木鱼“噗噗”两声，不刺耳
+  nope: () => {
+    chime(330, 0.09, { gain: 0.05, overtone: false })
+    chime(262, 0.13, { gain: 0.045, delay: 0.075, overtone: false })
+  },
 }

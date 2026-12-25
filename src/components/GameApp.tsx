@@ -3,7 +3,7 @@
 import dynamic from 'next/dynamic'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { modelById } from '@/data/pets'
 import { formForStage } from '@/data/evolutions'
@@ -20,12 +20,13 @@ import {
 import { PERSONALITY_META, STAGE_META } from '@/data/personalities'
 import { itemById } from '@/data/items'
 import { pickLine } from '@/data/lines'
-import { sfx } from '@/lib/sfx'
-import { speak } from '@/lib/speech'
+import { isSoundMuted, sfx, subscribeSoundMuted } from '@/lib/sfx'
+import { speak, toggleLocalMute } from '@/lib/speech'
 import type { ActionResult, BootstrapData, ChildState, SessionInfo } from '@/types/api'
 import type { PetCue } from '@/pet/types'
 import { fetchJson } from '@/lib/client'
 import { useActiveChild } from '@/lib/useActiveChild'
+import { PasswordForm } from './PasswordForm'
 import { Portal } from './Portal'
 import { Room } from './Room'
 
@@ -85,8 +86,10 @@ export function GameApp({
   const [toast, setToast] = useState<string | null>(null)
   const [foodOpen, setFoodOpen] = useState(false)
   const [toyOpen, setToyOpen] = useState(false)
+  const [accountOpen, setAccountOpen] = useState(false)
   const [dismissedStage, setDismissedStage] = useState<number | null>(null)
   const [bursts, setBursts] = useState<{ id: number; x: number; y: number; n: number }[]>([])
+  const muted = useSyncExternalStore(subscribeSoundMuted, isSoundMuted, () => false)
 
   const childQ = useQuery<{ ok: boolean; child: ChildState }>({
     queryKey: ['child', activeId],
@@ -159,7 +162,11 @@ export function GameApp({
       }
       const voice = res.child?.voice ?? child?.voice !== false
       const fb = vars.feedback
-      if (!fb || fb.kind === 'silent' || fb.kind === 'checkin') return
+      if (!fb || fb.kind === 'silent') return
+      if (fb.kind === 'checkin') {
+        speak(pickLine('checkin'), voice)
+        return
+      }
       const bonus = res.bonusGrowth ?? 0
       const bonusText = bonus > 0 ? `（状态好 +${bonus}✨）` : ''
       if (fb.kind === 'feed') {
@@ -202,6 +209,7 @@ export function GameApp({
 
   useEffect(() => {
     if (child && child.stage > child.pet.seenStage) {
+      sfx.levelup()
       speak(pickLine('levelup'), child.voice)
     }
   }, [child?.stage, child?.pet.seenStage, child?.voice])
@@ -440,9 +448,37 @@ export function GameApp({
             </Link>
           )}
         </div>
-        <button className="ghost-btn" style={{ marginTop: 16 }} onClick={logout}>
-          退出
-        </button>
+        <div style={{ display: 'flex', gap: 8, marginTop: 16 }}>
+          <button className="ghost-btn" style={{ flex: 1 }} onClick={() => setAccountOpen(true)}>
+            🔑 修改密码
+          </button>
+          <button className="ghost-btn" style={{ flex: 1 }} onClick={logout}>
+            退出登录
+          </button>
+        </div>
+        {accountOpen && (
+          <Portal>
+            <div className="scrim" style={{ position: 'fixed' }} onClick={() => setAccountOpen(false)}>
+              <div className="sheet" onClick={(e) => e.stopPropagation()}>
+                <div className="sheet-title">修改登录密码（{session.name}）</div>
+                <PasswordForm
+                  onSuccess={(m) => {
+                    setToast(m)
+                    setAccountOpen(false)
+                  }}
+                />
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  style={{ marginTop: 10, width: '100%' }}
+                  onClick={() => setAccountOpen(false)}
+                >
+                  关闭
+                </button>
+              </div>
+            </div>
+          </Portal>
+        )}
       </div>
     )
   }
@@ -469,10 +505,24 @@ export function GameApp({
           </span>
           <span className="stage">{STAGE_META[stage].label}</span>
         </div>
-        <Link href="/shop" className="star-chip" style={{ textDecoration: 'none' }}>
-          <span className="ico">⭐</span>
-          <span key={child.stars} className="num pop">{child.stars}</span>
-        </Link>
+        <div className="topbar-right">
+          <button
+            type="button"
+            className={`icon-chip ${muted ? 'muted-on' : ''}`}
+            title={muted ? '开启本机声音' : '本机静音'}
+            aria-label={muted ? '开启本机声音' : '本机静音'}
+            onClick={() => {
+              const nextMuted = toggleLocalMute()
+              setToast(nextMuted ? '本机已静音 🔇' : '萌宠声音已开启 🔊')
+            }}
+          >
+            {muted ? '🔇' : '🔊'}
+          </button>
+          <Link href="/shop" className="star-chip" style={{ textDecoration: 'none' }}>
+            <span className="ico">⭐</span>
+            <span key={child.stars} className="num pop">{child.stars}</span>
+          </Link>
+        </div>
       </header>
 
       <div key={toast ?? 'hint'} className="bubble">{toast ?? hint}</div>
@@ -677,9 +727,13 @@ export function GameApp({
           <span className="d-ico">🛒</span>
           <span>商店</span>
         </Link>
-        <Link href="/students" className="dock-item">
+        <Link href="/pets" className="dock-item">
           <span className="d-ico">🐾</span>
           <span>宠物</span>
+        </Link>
+        <Link href="/students" className="dock-item">
+          <span className="d-ico">🏫</span>
+          <span>伙伴</span>
         </Link>
         <Link href="/report" className="dock-item">
           <span className="d-ico">📊</span>
@@ -691,11 +745,55 @@ export function GameApp({
             <span>管理</span>
           </Link>
         )}
-        <button type="button" className="dock-item" onClick={logout}>
-          <span className="d-ico">🚪</span>
-          <span>退出</span>
+        <button type="button" className="dock-item" onClick={() => setAccountOpen(true)}>
+          <span className="d-ico">🔑</span>
+          <span>账号</span>
         </button>
       </nav>
+
+      {accountOpen && (
+        <Portal>
+          <div className="scrim" style={{ position: 'fixed' }} onClick={() => setAccountOpen(false)}>
+            <div className="sheet" onClick={(e) => e.stopPropagation()}>
+              <div className="sheet-title">
+                账号与密码 · {session.name}（{classroomName}）
+              </div>
+              <PasswordForm
+                onSuccess={(m) => {
+                  setToast(m)
+                  setAccountOpen(false)
+                }}
+              />
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 8,
+                  marginTop: 12,
+                  paddingTop: 12,
+                  borderTop: '1px dashed var(--line-strong)',
+                }}
+              >
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  style={{ flex: 1, color: '#c84b30' }}
+                  onClick={logout}
+                >
+                  🚪 退出当前账号
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  style={{ flex: 1 }}
+                  onClick={() => setAccountOpen(false)}
+                >
+                  返回小窝
+                </button>
+              </div>
+            </div>
+          </div>
+        </Portal>
+      )}
 
       {foodOpen && (
         <Portal>

@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
 import { before, beforeEach, describe, it } from 'node:test'
 import { eq } from 'drizzle-orm'
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator'
 import { classroomHabitId } from '@/data/habits'
-import { modelById } from '@/data/pets'
+import { VOICE_AUDIO_BY_TEXT } from '@/data/lines'
+import { BACKUP_MODELS, modelById, PET_MODELS } from '@/data/pets'
 import {
   checkRateLimit,
   clearRateLimit,
@@ -17,11 +20,11 @@ process.env.DB_PATH = ':memory:'
 const [
   { db },
   schema,
-  { computeTickedPet, getBootstrapData },
+  { computeTickedPet, getBootstrapData, getClassroomWall },
   game,
   { getTeacherOverview },
   { getChildReport },
-  { hashSecret, loginWithPassword },
+  { changeOwnPassword, hashSecret, loginWithPassword },
 ] = await Promise.all([
   import('../db'),
   import('../db/schema'),
@@ -255,9 +258,24 @@ describe('core gameplay rules', () => {
     assert.equal(afterPlay.clean, 75)
   })
 
-  it('falls back to a gltf model on unknown id and namespaces multi-class habits', () => {
+  it('falls back to a gltf model on unknown id, hides backup models (including robot) from selection, and namespaces multi-class habits', () => {
     const fallback = modelById('unknown_id')
     assert.equal(fallback.kind, 'gltf')
+    assert.equal(PET_MODELS.some((m) => m.id === 'robot'), false)
+    assert.equal(BACKUP_MODELS.some((m) => m.id === 'robot'), true)
+    assert.equal(modelById('robot').path, '/models/backup/robot.glb')
+
+    // 即使已满级，也不能切换到备份模型 robot
+    resetFixture({ growth: 300 })
+    const rejectBackup = setModel(CHILD_ID, 'robot')
+    assert.equal(rejectBackup.ok, false)
+    assert.equal(rejectBackup.reason, 'bad-model')
+
+    for (const m of BACKUP_MODELS) {
+      const diskPath = path.join(process.cwd(), 'public', m.path.replace(/^\//, ''))
+      assert.equal(fs.existsSync(diskPath), true, `missing backup model file: ${diskPath}`)
+    }
+
     assert.notEqual(classroomHabitId('cls_a', 'brush'), classroomHabitId('cls_b', 'brush'))
   })
 
@@ -317,6 +335,167 @@ describe('core gameplay rules', () => {
     assert.equal(teacherSession.classroomId, CLS_ID)
 
     assert.equal(await loginWithPassword('xiaoming', 'wrong'), null)
+  })
+
+  it('supports self-service password changes for members (bumping pinVersion) and teachers', async () => {
+    const memberHash = await hashSecret('init1234')
+    const teacherHash = await hashSecret('teach1234')
+    db.update(families)
+      .set({ code: 'member01', pinHash: memberHash, pinVersion: 1 })
+      .where(eq(families.id, FAM_ID))
+      .run()
+    db.insert(users)
+      .values({
+        id: 'usr_pwd_t',
+        email: 't@pwd.local',
+        passwordHash: teacherHash,
+        role: 'teacher',
+        name: '周老师',
+        classroomId: CLS_ID,
+        familyId: null,
+        createdAt: new Date(),
+      })
+      .run()
+
+    const memberSession = (await loginWithPassword('member01', 'init1234'))!
+    assert.equal(memberSession.pinVersion, 1)
+
+    const wrongRes = await changeOwnPassword(memberSession, 'badpass', 'next5678')
+    assert.equal(wrongRes.ok, false)
+    if (!wrongRes.ok) assert.equal(wrongRes.error, 'wrong-password')
+
+    const sameRes = await changeOwnPassword(memberSession, 'init1234', 'init1234')
+    assert.equal(sameRes.ok, false)
+    if (!sameRes.ok) assert.equal(sameRes.error, 'same-password')
+
+    const okRes = await changeOwnPassword(memberSession, 'init1234', 'next5678')
+    assert.equal(okRes.ok, true)
+    if (okRes.ok) assert.equal(okRes.session.pinVersion, 2)
+
+    assert.equal(await loginWithPassword('member01', 'init1234'), null)
+    const relogin = await loginWithPassword('member01', 'next5678')
+    assert.ok(relogin)
+    assert.equal(relogin.pinVersion, 2)
+
+    const teacherSession = (await loginWithPassword('t@pwd.local', 'teach1234'))!
+    const tChanged = await changeOwnPassword(teacherSession, 'teach1234', 'newTeach99')
+    assert.equal(tChanged.ok, true)
+    assert.equal(await loginWithPassword('t@pwd.local', 'teach1234'), null)
+    assert.ok(await loginWithPassword('t@pwd.local', 'newTeach99'))
+  })
+
+  it('returns classroom pet wall scoped strictly to the current classroom with room decor and ranks', () => {
+    const now = new Date()
+    // 同班第二位同学
+    db.insert(families)
+      .values({
+        id: 'fam_peer2',
+        classroomId: CLS_ID,
+        name: '果果家',
+        code: 'guoguo_t',
+        pinHash: 'h',
+        createdAt: now,
+      })
+      .run()
+    db.insert(children)
+      .values({
+        id: 'child_peer2',
+        classroomId: CLS_ID,
+        familyId: 'fam_peer2',
+        name: '果果',
+        avatar: '🐰',
+        modelId: 'cure',
+        stars: 88,
+        createdAt: now,
+      })
+      .run()
+    db.insert(pets)
+      .values({
+        childId: 'child_peer2',
+        personality: 'gentle',
+        growth: 120,
+        seenStage: 1,
+        hunger: 80,
+        mood: 90,
+        clean: 85,
+        energy: 80,
+        lastTickAt: now,
+      })
+      .run()
+    db.insert(schema.placedItems).values({ childId: 'child_peer2', itemId: 'rug' }).run()
+
+    // 隔壁班同学（绝不能泄露到本班宠物墙）
+    db.insert(classrooms)
+      .values({ id: 'cls_other', name: '月亮班', code: 'MOON01' })
+      .run()
+    db.insert(families)
+      .values({
+        id: 'fam_other',
+        classroomId: 'cls_other',
+        name: '外班家',
+        code: 'other_t',
+        pinHash: 'h',
+        createdAt: now,
+      })
+      .run()
+    db.insert(children)
+      .values({
+        id: 'child_other',
+        classroomId: 'cls_other',
+        familyId: 'fam_other',
+        name: '外班娃',
+        avatar: '🐻',
+        modelId: 'xueling',
+        stars: 999,
+        createdAt: now,
+      })
+      .run()
+    db.insert(pets)
+      .values({
+        childId: 'child_other',
+        personality: 'lively',
+        growth: 200,
+        seenStage: 1,
+        hunger: 80,
+        mood: 80,
+        clean: 80,
+        energy: 80,
+        lastTickAt: now,
+      })
+      .run()
+
+    assert.equal(checkIn(CHILD_ID, 'h_brush').ok, true)
+
+    const wall = getClassroomWall({
+      sub: `family:${FAM_ID}`,
+      role: 'parent',
+      name: '测试家',
+      classroomId: CLS_ID,
+      familyId: FAM_ID,
+    })
+
+    assert.equal(wall.classroom.name, '测试班')
+    assert.equal(wall.peers.length, 2)
+    assert.equal(wall.peers[0].name, '果果')
+    assert.equal(wall.peers[0].rank, 1)
+    assert.equal(wall.peers[0].isMe, false)
+    assert.deepEqual(wall.peers[0].placed, ['rug'])
+
+    assert.equal(wall.peers[1].name, '小测')
+    assert.equal(wall.peers[1].rank, 2)
+    assert.equal(wall.peers[1].isMe, true)
+    assert.equal(wall.peers[1].todayCheckins, 1)
+  })
+
+  it('ships a non-empty mp3 voice file in public/voices for every configured pet line', () => {
+    const urls = Object.values(VOICE_AUDIO_BY_TEXT)
+    assert.ok(urls.length >= 30)
+    for (const url of urls) {
+      const diskPath = path.join(process.cwd(), 'public', url.replace(/^\//, ''))
+      assert.equal(fs.existsSync(diskPath), true, `missing voice audio: ${diskPath}`)
+      const stat = fs.statSync(diskPath)
+      assert.ok(stat.size > 1000, `voice audio too small: ${diskPath}`)
+    }
   })
 })
 

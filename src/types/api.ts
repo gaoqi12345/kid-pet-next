@@ -86,3 +86,28 @@ export interface ActionResult {
   stars?: number
   child?: ChildState | null
 }
+
+export interface ClassmatePetCard {
+  id: string
+  isMe: boolean
+  rank: number
+  name: string
+  avatar: string
+  modelId: string
+  stars: number
+  growth: number
+  stage: number
+  personality: 'lively' | 'gentle' | 'greedy'
+  vitality: 'happy' | 'normal' | 'low'
+  placed: string[]
+  todayCheckins: number
+  graduatedCount: number
+}
+
+export interface ClassroomWallData {
+  ok: true
+  classroom: ClassroomInfo
+  voice: boolean
+  role: 'teacher' | 'parent'
+  peers: ClassmatePetCard[]
+}

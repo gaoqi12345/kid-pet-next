@@ -5,7 +5,7 @@ import { clearSessionCookie, readSession } from '@/server/auth'
 import { db } from '@/server/db'
 import { activeDays, children, inventory, ledger, pets } from '@/server/db/schema'
 import { dayKey } from '@/server/child'
-import { ALL_MODELS } from '@/data/pets'
+import { PET_MODELS } from '@/data/pets'
 import { evolutionOf } from '@/data/evolutions'
 
 export const runtime = 'nodejs'
@@ -39,7 +39,7 @@ export async function POST(req: Request) {
   if (!parsed.success) return NextResponse.json({ ok: false, error: 'bad-request' }, { status: 400 })
 
   const body = parsed.data
-  const model = ALL_MODELS.find((m) => m.id === body.modelId)
+  const model = PET_MODELS.find((m) => m.id === body.modelId)
   const evo = evolutionOf(body.modelId)
   if (!model || model.kind !== 'gltf' || (evo && evo.index !== 0)) {
     return NextResponse.json({ ok: false, error: 'bad-model' }, { status: 400 })

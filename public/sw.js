@@ -1,5 +1,5 @@
-const MODEL_CACHE = 'kidpet-models-v1'
-const MAX_MODEL_ENTRIES = 60
+const ASSET_CACHE = 'kidpet-assets-v2'
+const MAX_ASSET_ENTRIES = 100
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -12,7 +12,11 @@ self.addEventListener('activate', (event) => {
       .then((keys) =>
         Promise.all(
           keys
-            .filter((k) => k.startsWith('kidpet-models-') && k !== MODEL_CACHE)
+            .filter(
+              (k) =>
+                (k.startsWith('kidpet-models-') || k.startsWith('kidpet-assets-')) &&
+                k !== ASSET_CACHE,
+            )
             .map((k) => caches.delete(k)),
         ),
       )
@@ -22,8 +26,8 @@ self.addEventListener('activate', (event) => {
 
 async function trimCache(cache) {
   const keys = await cache.keys()
-  if (keys.length <= MAX_MODEL_ENTRIES) return
-  const excess = keys.length - MAX_MODEL_ENTRIES
+  if (keys.length <= MAX_ASSET_ENTRIES) return
+  const excess = keys.length - MAX_ASSET_ENTRIES
   await Promise.all(keys.slice(0, excess).map((req) => cache.delete(req)))
 }
 
@@ -31,11 +35,14 @@ self.addEventListener('fetch', (event) => {
   const req = event.request
   if (req.method !== 'GET') return
   const url = new URL(req.url)
-  // 只对同源的 3D 模型与贴图做 Cache-First 缓存，不碰 API 与 HTML 页面
-  if (url.origin !== self.location.origin || !url.pathname.startsWith('/models/')) return
+  // 只对同源的 3D 模型、贴图与萌童语音包做 Cache-First 缓存，不碰 API 与 HTML 页面
+  const cacheable =
+    url.origin === self.location.origin &&
+    (url.pathname.startsWith('/models/') || url.pathname.startsWith('/voices/'))
+  if (!cacheable) return
 
   event.respondWith(
-    caches.open(MODEL_CACHE).then(async (cache) => {
+    caches.open(ASSET_CACHE).then(async (cache) => {
       const hit = await cache.match(req)
       if (hit) return hit
       const res = await fetch(req)

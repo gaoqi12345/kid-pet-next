@@ -16,7 +16,7 @@ const DEMO_ACCOUNTS = [
   { label: '🥚 乐乐(待领养)', account: 'newkid', password: '123456' },
   { label: '🦁 星星(月亮班)', account: 'xingxing', password: '123456' },
   { label: '🐻 糯糯(月亮班满级)', account: 'nuonuo', password: '123456' },
-  { label: '🐸 可可(月亮班机器人)', account: 'keke', password: '123456' },
+  { label: '🐸 可可(月亮班阿布)', account: 'keke', password: '123456' },
   { label: '🥚 月月(月亮班待领养)', account: 'yueyue', password: '123456' },
   { label: '🧑‍🏫 张老师(阳光班)', account: 'teacher@example.com', password: 'teacher123' },
   { label: '🧑‍🏫 王老师(月亮班)', account: 'moon@example.com', password: 'teacher123' },

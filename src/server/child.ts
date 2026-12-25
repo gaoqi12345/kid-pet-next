@@ -15,9 +15,9 @@ import {
 } from './db/schema'
 import type { PetRow } from './db/schema'
 import type { Session } from './auth'
-import type { BootstrapData } from '@/types/api'
+import type { BootstrapData, ClassmatePetCard, ClassroomWallData } from '@/types/api'
 import { clamp, PERSONALITY } from '@/data/personalities'
-import { growthStage } from '@/data/growth'
+import { growthStage, petVitality } from '@/data/growth'
 
 const DAY_FORMAT = new Intl.DateTimeFormat('en-CA', {
   timeZone: process.env.APP_TIMEZONE ?? 'Asia/Shanghai',
@@ -241,3 +241,105 @@ export function getChildBundle(session: Session, childId: string) {
 }
 
 export type ChildBundle = NonNullable<ReturnType<typeof getChildBundle>>
+
+/**
+ * 同班同学宠物参观墙（只读数据，严格限制在当前登录用户的 classroomId 内，不暴露任何账号等隐私字段）
+ */
+export function getClassroomWall(session: Session): ClassroomWallData {
+  const classroom = db
+    .select()
+    .from(classrooms)
+    .where(eq(classrooms.id, session.classroomId))
+    .get()
+
+  const joined = db
+    .select({
+      child: children,
+      pet: pets,
+    })
+    .from(children)
+    .innerJoin(pets, eq(pets.childId, children.id))
+    .where(eq(children.classroomId, session.classroomId))
+    .all()
+
+  const ids = joined.map((r) => r.child.id)
+  const today = dayKey()
+
+  const placedRows = ids.length
+    ? db.select().from(placedItems).where(inArray(placedItems.childId, ids)).all()
+    : []
+  const todayCheckinRows = ids.length
+    ? db
+        .select({ childId: checkins.childId })
+        .from(checkins)
+        .where(and(inArray(checkins.childId, ids), eq(checkins.day, today)))
+        .all()
+    : []
+  const archiveRows = ids.length
+    ? db
+        .select({ childId: petArchives.childId })
+        .from(petArchives)
+        .where(inArray(petArchives.childId, ids))
+        .all()
+    : []
+
+  const placedByChild = new Map<string, string[]>()
+  for (const r of placedRows) {
+    const list = placedByChild.get(r.childId) ?? []
+    list.push(r.itemId)
+    placedByChild.set(r.childId, list)
+  }
+
+  const checkinsByChild = new Map<string, number>()
+  for (const r of todayCheckinRows) {
+    checkinsByChild.set(r.childId, (checkinsByChild.get(r.childId) ?? 0) + 1)
+  }
+
+  const archivesByChild = new Map<string, number>()
+  for (const r of archiveRows) {
+    archivesByChild.set(r.childId, (archivesByChild.get(r.childId) ?? 0) + 1)
+  }
+
+  const unsorted = joined.map(({ child, pet }) => {
+    const ticked = computeTickedPet(pet).pet
+    return {
+      id: child.id,
+      isMe: session.role === 'parent' && child.familyId === session.familyId,
+      rank: 0,
+      name: child.name,
+      avatar: child.avatar,
+      modelId: child.modelId,
+      stars: child.stars,
+      growth: ticked.growth,
+      stage: growthStage(ticked.growth),
+      personality: ticked.personality,
+      vitality: petVitality(ticked),
+      placed: placedByChild.get(child.id) ?? [],
+      todayCheckins: checkinsByChild.get(child.id) ?? 0,
+      graduatedCount: archivesByChild.get(child.id) ?? 0,
+    } satisfies ClassmatePetCard
+  })
+
+  unsorted.sort(
+    (a, b) =>
+      b.stars - a.stars ||
+      b.growth - a.growth ||
+      a.name.localeCompare(b.name, 'zh-CN'),
+  )
+
+  const peers = unsorted.map((p, idx) => ({
+    ...p,
+    rank: idx + 1,
+  }))
+
+  return {
+    ok: true,
+    classroom: {
+      id: session.classroomId,
+      name: classroom?.name ?? '我的班级',
+    },
+    voice: classroom?.voice ?? true,
+    role: session.role,
+    peers,
+  }
+}

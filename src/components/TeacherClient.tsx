@@ -9,6 +9,7 @@ import type { Habit } from '@/types'
 import type { TeacherFamily, TeacherOverview } from '@/server/teacher'
 import { STAGE_META } from '@/data/personalities'
 import { fetchJson, rememberChild } from '@/lib/client'
+import { PasswordForm } from './PasswordForm'
 import { Portal } from './Portal'
 
 type Tab = 'overview' | 'members' | 'settings'
@@ -115,6 +116,9 @@ export function TeacherClient({
   const [tab, setTab] = useState<Tab>('overview')
   const [toast, setToast] = useState<string | null>(null)
 
+  const [classroomNameInput, setClassroomNameInput] = useState(
+    initialOverview?.classroom.name ?? initialBootstrap?.classroom.name ?? '',
+  )
   const [voice, setVoice] = useState(initialBootstrap?.voice ?? true)
   const [feedLimit, setFeedLimit] = useState(initialBootstrap?.limits.feed ?? 5)
   const [washLimit, setWashLimit] = useState(initialBootstrap?.limits.wash ?? 1)
@@ -163,6 +167,7 @@ export function TeacherClient({
 
   useEffect(() => {
     if (!boot.data || ready) return
+    setClassroomNameInput(boot.data.classroom.name)
     setVoice(boot.data.voice)
     setFeedLimit(boot.data.limits.feed)
     setWashLimit(boot.data.limits.wash)
@@ -173,6 +178,7 @@ export function TeacherClient({
   const refreshAll = () => {
     qc.invalidateQueries({ queryKey: ['teacher-overview'] })
     qc.invalidateQueries({ queryKey: ['bootstrap'] })
+    qc.invalidateQueries({ queryKey: ['classmates'] })
     qc.invalidateQueries({ queryKey: ['child'] })
     qc.invalidateQueries({ queryKey: ['report'] })
   }
@@ -182,13 +188,20 @@ export function TeacherClient({
       fetchJson<{ ok: boolean }>('/api/teacher/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ voice, feedLimit, washLimit, playLimit }),
+        body: JSON.stringify({
+          classroomName: classroomNameInput.trim() || undefined,
+          voice,
+          feedLimit,
+          washLimit,
+          playLimit,
+        }),
       }),
     onSuccess: () => {
       refreshAll()
-      setToast('设置保存好啦')
+      router.refresh()
+      setToast('班级信息与设置保存好啦')
     },
-    onError: () => setToast('保存失败，请重试'),
+    onError: () => setToast('保存失败，请检查班级名称（1~20 字）与次数范围'),
   })
 
   const award = useMutation({
@@ -774,7 +787,18 @@ export function TeacherClient({
           </div>
 
           <div className="panel">
-            <h2>每日照顾次数与语音</h2>
+            <h2>班级名称、照顾次数与语音</h2>
+            <div className="row">
+              <span className="row-label">🏫 班级名称</span>
+              <input
+                className="inline-input"
+                style={{ width: 156, textAlign: 'left' }}
+                placeholder="如：大一阳光班"
+                maxLength={20}
+                value={classroomNameInput}
+                onChange={(e) => setClassroomNameInput(e.target.value)}
+              />
+            </div>
             <div className="row">
               <span className="row-label">🍖 喂食</span>
               <input
@@ -821,11 +845,17 @@ export function TeacherClient({
             <button
               className="primary-btn"
               style={{ width: '100%', marginTop: 10 }}
-              disabled={saveSettings.isPending}
+              disabled={saveSettings.isPending || !classroomNameInput.trim()}
               onClick={() => saveSettings.mutate()}
             >
-              {saveSettings.isPending ? '保存中…' : '保存设置'}
+              {saveSettings.isPending ? '保存中…' : '保存班级与设置'}
             </button>
+          </div>
+
+          <div className="panel">
+            <h2>老师账号安全 · 修改密码</h2>
+            <p className="note">修改当前老师账号（{teacherName}）的登录密码，至少 4 位。</p>
+            <PasswordForm submitLabel="修改老师密码" onSuccess={(m) => setToast(m)} />
           </div>
         </>
       )}
